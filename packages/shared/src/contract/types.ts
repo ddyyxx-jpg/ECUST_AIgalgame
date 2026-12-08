@@ -4,6 +4,8 @@
  * 规则：只增不改；改已有字段语义 = bump CONTRACT_VERSION major。
  */
 
+import type { ErrorCode } from "./errors.ts";
+
 // ---------------------------------------------------------------- 基础
 export type Id = string;
 export type EntityKind = "plr" | "npc" | "loc" | "item" | "fact" | "lore" | "plot";
@@ -385,7 +387,8 @@ export interface ApplyResult {
    *  `E_STORE_FAULT` —— 落盘失败；**状态未变更**，可直接重试
    * 此时 `rejected` 为空、`events` 为空（不要用占位 proposal 冒充被拒条目）。
    */
-  error?: { code: string; message: string };
+  /** 模块自造的错误码也必须是契约登记的（防止再次出现"引擎抛了未登记码"的漂移） */
+  error?: { code: ErrorCode; message: string };
 }
 
 export interface ValidationResult {
@@ -501,7 +504,14 @@ export interface ModuleOutcome {
   facts?: string[];
   /** 给前端的结构化提示（如商店列表） */
   ui?: ViewPatch;
-  error?: { code: string; message: string };
+  /**
+   * 模块私有结构化回传（引擎不解释，原样透传）。
+   * 用于把「不该进 WorldState.attrs 的运行时状态」交给调用方持久化，
+   * 例：推理引擎的已结案/已推出结论放到 <dataDir>/deduction/<roomId>/<actorId>.json。
+   */
+  data?: unknown;
+  /** 模块自造的错误码也必须是契约登记的（防止再次出现"引擎抛了未登记码"的漂移） */
+  error?: { code: ErrorCode; message: string };
 }
 
 export interface Module {
