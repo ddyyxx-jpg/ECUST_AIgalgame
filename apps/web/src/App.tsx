@@ -15,9 +15,12 @@ import ChatPanel from "./ChatPanel.tsx";
 import { fullScreenOverlayOpen } from "./candidate-keys.ts";
 import DraftsPanel from "./DraftsPanel.tsx";
 import InboxPanel from "./InboxPanel.tsx";
+import { fetchInbox } from "./api-messages.ts";
 import GalleryPanel from "./GalleryPanel.tsx";
 import MapOverlay from "./MapOverlay.tsx";
 import TitleScreen from "./TitleScreen.tsx";
+import OpeningScene from "./OpeningScene.tsx";
+import { markOpeningSeen, shouldPlayOpening } from "./opening.ts";
 import { fetchScenarios } from "./scenarios.ts";
 import type { Scenario } from "./scenarios.ts";
 import { candidatePosition, positionFromState, turnSuggestions } from "./suggestions.ts";
@@ -75,7 +78,21 @@ const NO_EARLIER: EarlierState = { before: null, hasEarlier: false, loading: fal
 export default function App() {
   const { user, authReady, authStatus, notice, onAuthed, enterVisitor, logout: authLogout, expireSession } = useAuth();
   const [screen, setScreen] = useState<Screen>("title");
+  /**
+   * 开场 OP：挂在 App 层而不是 ChatPanel 里——ChatPanel 要等进房才挂载，
+   * 挂在里面会出现「选完角色却看不到 OP」。
+   * 播放规则（docs/12 §5）：「只看一次」localStorage 门；`?op=1` 强制重看（调试用）；
+   * 且只在**游戏分支**渲染（选完角色进入游戏才出现，不在标题页挡着）。
+   */
+  const [opening, setOpening] = useState(() =>
+    shouldPlayOpening(undefined, { force: new URLSearchParams(window.location.search).get("op") === "1" }),
+  );
   const [tab, setTab] = useState<Tab>("chat");
+  /** 主动消息未读角标（NPC 会在我没打开微信时发消息） */
+  const [inboxUnread, setInboxUnread] = useState(0);
+  const inboxSeenRef = useRef(-1);
+  /** 未读水位按 房间:角色 隔离，切换时重置 */
+  const inboxKeyRef = useRef("");
   /** 调试面板：首页快捷键 + 口令解锁，平时完全隐藏 */
   const [debugPrompt, setDebugPrompt] = useState(false);
   const [debugToken, setDebugToken] = useState<string>(() => cachedDebugToken());
@@ -87,6 +104,39 @@ export default function App() {
   roomIdRef.current = roomId;
   /** 当前房间的玩家角色 id：由服务端签发（建房返回值 / 房间成员表），不在前端猜 */
   const [actorId, setActorId] = useState<string>("");
+
+  useEffect(() => {
+    if (!roomId || !actorId) return;
+    const key = `${roomId}:${actorId}`;
+    if (inboxKeyRef.current !== key) {
+      inboxKeyRef.current = key;
+      inboxSeenRef.current = -1;
+      setInboxUnread(0);
+    }
+    let alive = true;
+    const sync = async () => {
+      try {
+        const messages = await fetchInbox(roomId, actorId);
+        if (!alive) return;
+        // -1 = 还没初始化（空收件箱也是合法水位，不能拿 0 当哨兵）
+        if (inboxSeenRef.current < 0) inboxSeenRef.current = messages.length;
+        if (tab === "inbox") {
+          inboxSeenRef.current = messages.length;
+          setInboxUnread(0);
+        } else {
+          setInboxUnread(Math.max(0, messages.length - inboxSeenRef.current));
+        }
+      } catch {
+        /* 角标失败不影响主流程 */
+      }
+    };
+    void sync();
+    const timer = window.setInterval(sync, 25_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [roomId, actorId, tab]);
   const [savedRoomId, setSavedRoomId] = useState<string>("");
   const [scenario, setScenario] = useState<Scenario | null>(null);
   /** 开局剧本是内容数据（content/scenarios/openings.json）：服务端拉不到就降级为"无预设开局" */
@@ -105,6 +155,21 @@ export default function App() {
   const convModeRef = useRef<"v1" | "v2">("v1");
   convModeRef.current = convMode;
   const [convLines, setConvLines] = useState<Line[]>([]);
+  /** 渲染用的 v2 行：新行逐字打出来，回填历史时一次性铺满 */
+  const [typedConv, setTypedConv] = useState<Line[]>([]);
+  /** 第二台打字机（v2 会话行）：id 从高位起，避免和 v1 行 id 撞 */
+  const tw2Ref = useRef<Typewriter | null>(null);
+  const convTypedId = useRef(900000);
+  const getTw2 = useCallback(() => {
+    if (!tw2Ref.current) {
+      tw2Ref.current = new Typewriter(
+        () => ++convTypedId.current,
+        (line) => setTypedConv((prev) => [...prev, line]),
+        () => setTick((v) => v + 1),
+      );
+    }
+    return tw2Ref.current;
+  }, []);
   /** reset 前的最新会话行：异步 capture 读 ref，避免闭包拿到过期 state */
   const convLinesRef = useRef<Line[]>([]);
   convLinesRef.current = convLines;
@@ -217,11 +282,21 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
 
   // ---- v2 会话视图辅助：渲染、插话等待态定时器（纯决策在 conversation-view.ts） ----
   const renderConv = useCallback((view: ConversationView, forActor: string) => {
-    setConvLines(linesFromView(view, {
+    const next = linesFromView(view, {
       selfActorId: forActor,
       nameOf: (id) => stateRef.current?.entities[id]?.name ?? id,
-    }));
-  }, []);
+    });
+    const prev = convLinesRef.current;
+    // 前缀比对按文本：换房/恢复历史时整批替换 → 不打字直接铺满
+    const isAppend = prev.length <= next.length && prev.every((l, i) => next[i]?.text === l.text);
+    if (!isAppend) {
+      tw2Ref.current?.reset();
+      setTypedConv(next);
+    } else if (next.length > prev.length) {
+      getTw2().enqueue(next.slice(prev.length).map((l) => ({ kind: l.kind, text: l.text })));
+    }
+    setConvLines(next);
+  }, [getTw2]);
 
   const disarmListenTimer = useCallback(() => {
     if (listenTimer.current !== null) {
@@ -274,7 +349,9 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
     lastTurn.current = null;
     disarmListenTimer();
     setConvMode("v1");
+    tw2Ref.current?.reset();
     setConvLines([]);
+    setTypedConv([]);
     setV2Modes([]);
     convView.current = initialConversationView();
     setView({});
@@ -857,13 +934,20 @@ const token = scopeRef.current.current();
    * `reuseId` 用于未确认回合的重发：服务端按 clientTurnId 去重，不会重复执行。
    */
   const dispatchTurn = useCallback(
-    async (raw: string, targetNpc: { id: string; name: string } | null, echo: boolean, reuseId?: string) => {
+    async (
+      raw: string,
+      targetNpc: { id: string; name: string } | null,
+      echo: boolean,
+      reuseId?: string,
+      opts?: { forceV1?: boolean },
+    ) => {
       const base = raw.trim();
       if (!base || busy || !roomId || !actorId) return;
       const token = scopeRef.current.current();
       const current = () => scopeRef.current.isCurrent(token.version);
       // 探测到 v2 端点才走群聊 SSE；否则一切照旧（v1 /turns 完全不动）
-      if (convMode === "v2") {
+      // 玩法按钮（兼职/答题/拼线索等）必须走 v1 回合才能命中模块意图；v2 会话只负责群聊
+      if (convMode === "v2" && !opts?.forceV1) {
         await dispatchConversationTurn(raw, targetNpc, echo, reuseId);
         return;
       }
@@ -935,9 +1019,9 @@ await runTurn(
   );
   /** 发新回合（快捷建议把 `raw` 传进来就等于说出这句话，不必先填输入框） */
   const send = useCallback(
-    (raw?: string, targetNpc?: { id: string; name: string } | null) => {
+    (raw?: string, targetNpc?: { id: string; name: string } | null, opts?: { forceV1?: boolean }) => {
       // 返回 Promise：ChatPanel 的数字键快选据此在回合结束 / 守卫提前返回后解除自锁
-      return dispatchTurn(raw ?? input, targetNpc ?? null, true);
+      return dispatchTurn(raw ?? input, targetNpc ?? null, true, undefined, opts);
     },
     [dispatchTurn, input],
   );
@@ -1162,7 +1246,8 @@ await runTurn(
 
   const panels = view.panels ?? {};
   const pos = view.position;
-  const typing = getTw().activeLine;
+  // 对话框要显示「正在打的那半句」：v2 会话行走第二台打字机，v1 走第一台
+  const typing = convMode === "v2" ? (getTw2().activeLine ?? getTw().activeLine) : getTw().activeLine;
   /** 开场白打完了吗？建议按钮要等逐字动画收尾后再出现 */
   const sceneSettled = !getTw().typing;
   /**
@@ -1171,7 +1256,7 @@ await runTurn(
    * 由 conversation.utterance 事件投回后写入，typing 中的 draft 与 pendingLines 都不算。
    * 只用 committed 视图避免乐观行被回退后仍然把 round 推进（PR #147 P2-7）。
    */
-  const visibleLines = convMode === "v2" ? [...lines, ...convLines] : lines;
+  const visibleLines = convMode === "v2" ? [...lines, ...typedConv] : lines;
   // v2 的玩家行只在 convLines 里（由 conversation.utterance 投回后渲染）；前台恢复时
   // convView 会被 reset，但 convLines 被保留——所以数 convLines，恢复后 playedTurns 不归零。
   const playedTurns = playedTurnsOf(convMode, lines, convLines);
@@ -1185,6 +1270,14 @@ await runTurn(
 
   return (
     <div className="app screen-in">
+      {screen === "game" && opening && (
+        <OpeningScene
+          onDone={() => {
+            markOpeningSeen();
+            setOpening(false);
+          }}
+        />
+      )}
       <header className="topbar">
         <div className="brand">
           <h1>ECUST · AI 校园</h1>
@@ -1199,6 +1292,7 @@ await runTurn(
               onClick={() => setTab(t.id)}
             >
               {t.label}
+              {t.id === "inbox" && inboxUnread > 0 && <span className="tab-badge">{inboxUnread > 99 ? "99+" : inboxUnread}</span>}
             </button>
           ))}
         </nav>
@@ -1261,6 +1355,7 @@ await runTurn(
             input={input}
             onInput={setInput}
             onSend={(target) => void send(undefined, target)}
+            onQuickSend={(text, target) => void send(text, target ?? null, { forceV1: true })}
             // 每回合结束（字打完、且不在等回复）都给建议；等回复时先收起，免得发旧选项
             suggestions={!busy && sceneSettled ? nextActions : []}
             onPick={(text, target) => send(text, target)}

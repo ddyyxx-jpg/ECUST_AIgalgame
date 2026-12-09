@@ -520,3 +520,298 @@
 - `Turn` 流水线（play → apply → tick）、模块宿主、LLM 网关、HTTP + SSE 服务端、React Web。
 - 示例模块 `trade` / `core` 与 `packages/testkit` 测试工具。
 - 六份规范文档与 v2 JSON Schema。
+
+## 未发布 — 主线剧情 P0《空白页》（story 模块 + 开场 OP）
+
+> 只加内容与一个新模块：**零引擎改动、不新增 op、不新增事件、不新增依赖**。契约版本不变（3.8.0）。
+
+### 新增
+- **`content/modules/story/`**：主线推演模块（`manifest.json` + `logic.ts` 纯函数 + `module.ts` + 13 例单测）。触发时机是既有 `map.tick` 的五个时段，产出只有 `attr.set`。
+- **`content/story/`**：`meta.json`（`fCap`=2.7 等剧本参数）、`arc.json`（OP 分镜 + 14 个节点 + 5 条结局）、`fate.json`（5 道命痕 + 4 条逆命）。
+- **7 个 `story_*` 属性 + 6 个 `access_*` 解锁属性**：均 `secret` + `hidden`，加在 `content/registry/attrs.json`。
+- **开场 OP**：`apps/web/src/opening.ts` + `OpeningScene.tsx`，星露谷式七镜（盖章声 → 无署名的信 → 校车到站 → 闸机 → 林静不抬头 → 台阶上被撕走的那页 → 标题《空白页》），点击/空格前进、Esc 跳过、只播一次。
+- **`apps/server/src/story.module.test.ts`**：真实链路 4 例（真实 createApp + ModuleHost + FileStore，断言事件日志里真的出现 `story_*`）。
+- **`docs/12-主线剧情模块.md`**：谓词文法、推进语义、F 公式、已知限制。
+
+### 变更
+- 无。玩家可见行为只在「时间段推进」时多出几笔 `attr.set`。
+
+### 已知限制
+- `/state` 尚未过滤 `secret`（issue #74）：玩家能在 `/state` 读到 `story_*`；提示词侧安全（只渲染 public）。
+- P1 的关门表、简报注入 sceneText、逆命写入都还没接。
+
+## 未发布 — 交互手感：OP 逐字、对话距离门槛、v2 台词逐字
+
+### 新增 / 变更
+- **开场 OP 逐字**：七镜改为逐字打出（55ms/字，标点停顿 180/320ms），带闪烁光标；点一下先把这一镜打完，再点进下一镜，打完停留后自动前进。
+- **对话距离门槛**：校园大地图 `TALK_DIST=140`、室内 `TALK_DIST=110`；NPC 不在范围内时点击无效（按钮 title 变「离得太远，走近一点」），ChatPanel 再用地图上报的 nearby 列表兜一层。
+- **群体/公开说门槛**：`broadcast` / `addressed` / `dm` 都要求参与者在身边；`addressed`/`dm` 还要求目标在 nearby 内；「让他们继续聊」同样要求周围有人。被拦时在输入区上方给出原因。
+- **v2 台词逐字**：新增第二台打字机（id 段从 900000 起），只有**新增**的会话行才逐字打；换房/恢复历史时整批直接铺满，不重播。
+
+### 已知限制
+- 距离判定来自地图组件的实时坐标（每 160ms 一次），与「头顶气泡」用的是同一套阈值；
+- OP 每浏览器只播一次，重看需清 `ecust.galgame.opening.op_blank_page`。
+
+## 未发布 — 对话界面分层：对话框 / 旁白 / 动作 / 走近引导
+
+### 变更
+- **对话框只在与 NPC 交互时出现**：`.dialogue-box` 仅在 `talking` 时渲染，显示当前对话对象的名字与它最近一句台词；不在对话中时整块不出现，台词回到旁白流。
+- **同一句不会出现两次**：被对话框展示的那一行会从日志里移除（按 id 过滤）。
+- **只认对话对象说的话**：按「名字：」前缀匹配，和林静聊天时不会把白晓通的上一句塞进对话框。
+- **旁白 / 台词 / 动作三分离**：新增 `LineKind = "action"`，`conversation-view` 把 `channel=action` 映射过去；日志里动作行改成斜体并自动加括号，不再和叙述同款式。
+- **乐观行同步**：`pendingLinesFor` 的动作行也改成 `action`，避免先按旁白样式闪一下再变。
+- **走近引导**：点够不着的 NPC 时，该 NPC 出现 2.2 秒虚线脉冲圈 + 名字后缀「· 走近一点」，不再静默无反应（校园与室内两套地图都加了）。
+- **对话框里也能逐字**：`App` 把 v2 会话行的打字机 `activeLine` 也传给 `typing`，对话框显示的是正在打的那半句。
+
+### 已知限制
+- 动作行的括号由 CSS 伪元素添加，若文本自带括号会重复（暂未去重）；
+- 对话框在没有台词时显示「……」占位。
+
+## 未发布 — NPC 自主对话（去掉手动按钮，改为走近后自动发生）
+
+### 变更
+- **删除「让他们继续聊」按钮**：不再由玩家手动触发 auto 回合。
+- **自动 NPC 对话**：每 12 秒扫描一次，满足以下全部条件才触发一轮（服务端 `maxAutoRounds=3`、`minReplyIntervalMs=30s` 仍会再限一次）：
+  1. 至少两位 NPC 在玩家身边（地图按 `TALK_DIST` 上报）；
+  2. 这两位 NPC **彼此距离 ≤ 260 世界单位**（真的站在一起，不是隔着一个书架）；
+  3. 距离上一轮自动对话 ≥ 75 秒。
+- **动机来源不变**：auto 回合仍是既有的 NPC agent（按 `content` 里的人设与在场关系发言），没有新增 LLM 调用路径。
+
+### 已知限制
+- 「走到一起」目前是**判定条件**，不是**行为**：NPC 位置仍由 `map.tick` 的日程移动决定，不会主动走向彼此；要让他们互相走近需要在地图模块里加寻路接近逻辑。
+- 自动对话的台词尚未带主线简报（P1 未做），所以还不会主动聊示波器/撕页的事。
+
+## 未发布 — 推理板端点（CONTRACT_VERSION 3.8.0 → 3.9.0）
+
+### 新增
+- `POST /api/v1/rooms/:roomId/deduction/:action`（`board` / `link` / `accuse`）：推理板动作直接出结果，**不进对话回合、不烧 LLM**；写入仍经 `Arbiter.apply`（atomic，`cause.type="tick"`）。
+- `apps/server/src/deduction.service.ts`：模块工具 → 提案 → 裁决 → 快照，一条链路。
+- 前端推理板：面板数据来自 `deduction_board`（public 属性），动作走新端点，返回 `board` 快照可直接刷新面板。
+
+### 契约
+- `docs/03-接口总表.md`：新增 §5.2.13、§10.29 变更表；顶部版本号同步 3.9.0。
+- `packages/shared/src/contract/version.ts`：`CONTRACT_VERSION = "3.9.0"`（minor：只增端点与可选入参，旧调用原样可用）。
+
+### 判等与兜底
+- action 不在闭集 / `accuse` 缺 `{question,answer}` → 400 `E_SCHEMA_INVALID`；
+- 推理模块未加载（如内容目录缺失）→ 404 `E_TOOL_NOT_FOUND`；
+- 裁决拒绝 → 409 `E_PRECONDITION`。
+
+## 未发布 — 推理判定器 P2（三票 + 守门 + 审计）
+
+### 新增
+- `judge.ts: makeModelJudge()`：三票并行、`temperature=0`、同结论达多数才采用；提示词只给已掌握证据与闭集候选。
+- `judge.ts: aggregateVotes()` / `parseModelVerdict()`：坏输出 = 废票，自然语言包 JSON 可救回，缺 `solutionId` 作废。
+- 守门收紧：模型只有「成立（过作者门槛）」与「不成立」会被采用；`insufficient/undecided/抛错` 一律回落规则——缺口提示必须确定性。
+- 审计旁路：`<dataDir>/deduction-audit.jsonl`（含三票明细、聚合结果、回落原因），不进世界状态。
+- `docs/13-推理引擎.md`：数据、判定链、守门、审计、接入点、限制。
+
+### 变更
+- 案卷 `judge.kind` 由 `rule` 改为 `model`（`votes: 3`）。
+- `deduction` manifest 预算：`maxLlmCallsPerRoomHour 0 → 12`、`maxTokensPerTurn 0 → 1600`。
+- 判定缺口文案改用案卷 `hint`（不再把结论名当缺口打出）。
+
+### 验证
+- `content/modules/deduction` 31 例（含 13 例模型判定器）
+- 真实链路：端点触发一次指控 → 3 票 `insufficient` → 回落规则 → 玩家看到确定性提示；审计文件写入 2 条记录
+
+## 未发布 — 推理引擎 P0 修复包
+
+### 修复
+1. **`q_why` 永远判不对**：问题改为「每题自带答案闭集」（`questions[].answers`），动机题不再复用人物候选；`accuse` 校验答案必须属于该题，跨题提交 → `E_SCHEMA_INVALID`。
+2. **端点无频控**：`accuse` 同一房间 **4 秒冷却 + 每小时 12 次**（≈36 次模型调用），超限 429 `E_RATE_LIMITED`；board/link 不受影响。
+3. **模型理由直接展示给玩家**：`contradicted` 只回作者文案「不成立。现有证据支持不了这个判断。」，模型 reason 只进审计，避免幻觉/剧透。
+4. **服务端静态 import content 模块**：`deduction.audit.ts` 改为动态 import + try/catch，内容模块语法错误不再拖垮服务启动（与 ModuleHost 的 fault-soft 一致）。
+
+### 变更
+- 推理板前端：指控按问题分组渲染（不再固定用第一题）。
+- `manifest.budget.maxLlmCallsPerRoomHour` 12 → 36（12 次指控 × 3 票）。
+- `docs/03` §5.2.13 补频控说明。
+
+### 验证
+- `content/modules/deduction` 34 例（新增 3 例 P0 回归）
+- `apps/server/src/deduction.route.test.ts` 9 例（新增 2 例频控）
+
+## 未发布 — 契约 3.10.0：错误码补登记 + 发射点巡检
+
+### 修复
+- 引擎发射但未登记的 3 个错误码补进 §7 与 `errors.ts`：`E_MODULE_LOAD`、`E_TOOL_NOT_FOUND`、`E_ABORTED`。
+- `ModuleOutcome.error.code` 从 `string` 收紧为 `ErrorCode`：模块自造码也必须在契约里（编译期拦截）。
+
+### 工具
+- `check:contract` 新增第 9 项：扫描 `packages/engine`、`apps/server`、`content/modules` 里所有 `code: "E_..."` 发射点，必须全部已登记（防止"文档绿、代码抛未登记码"的漂移）。
+- 汇总行改为动态计数（不再硬编码"8 项"）。
+
+### 测试
+- `modules.limits.test.ts` 的测试夹具从自造码 `E_DENY` 改为已登记的 `E_FORBIDDEN`。
+
+## 未发布 — 复审 P0（A1）：封模型写入口 proposal-guard
+
+### 新增
+- `content/registry/protected-attrs.json`：模型不得直接写入的属性表（`story_*` / `deduction_*` / `access_*`），数据驱动、不在代码写死键名。
+- `apps/server/src/proposal-guard.ts`：
+  - `sanitizeModelPayload`：丢弃模型 `proposals` 里的 `entity.create` 与受保护属性的 `attr.set`/`attr.delta`，其余原样保留；
+  - `guardLlm`：包一层 `LlmPort`，只在确有丢弃时重写 `raw`/`json`（避免影响既有解析与日志）。
+- `bootstrap.ts`：Turn / GossipAgent / NpcAgent / MapService 全部改用 `guardedLlm`；`LlmSettings` 仍持有未包装的 switch 以便切换模型。
+
+### 为什么在这一层
+`turn.llm.ts` 从 `res.raw` 解析 proposals，模块提案与模型提案在同一个 `Arbiter.apply` 批（cause=turn）合并；在 Arbiter 层按 cause 过滤会误伤 `trade`/`study` 的合法 `entity.create`。只有 `LlmPort` 能区分「模型产出」与「模块产出」。
+
+### 验证
+- 单元 9 例：受保护键表加载、丢弃规则、json 同步重写、干净输出不改原文、坏 JSON 不处理。
+- 真实链路 1 例（真 DefaultTurn + 真 Arbiter + 真 EventSourcedStore + 真 registry）：恶意提案（`entity.create` + `story_step="end_x"` + 正常 `attr.delta`）→ EventLog 里**没有** `entity.created`、没有 `story_step` 的 `attr.changed`，`stamina` 照常 -5。
+- 全量：1104 例 / 1100 通过 / 4 skipped / 0 失败；`check:contract` 9/9。
+
+## 未发布 — 复审 P0（A2）：7 条功能缺陷
+
+1. **两问分别结案**：`deduction_solved` 改存 `q_who:sol_x,q_why:sol_y`，q_who 结案后 q_why 仍可提交；旧存档只存 solutionId 也能识别（兼容）。
+2. **`contradicted` 有升级路径**：模型说「不成立」只有在「答案确实不是作者解」时才采纳；玩家答的是正确方向、只是证据不足时回落规则，给出「还缺什么」的提示。
+3. **删 `?? solutions[0]` 回退**：题目没有作者解 → `E_SCHEMA_INVALID`（不再用错门槛）。
+4. **`apply` 带 `expectedSeq`**：`DeductionService` 先取当前 seq 再 apply，读取与写入之间被并发改过 → 整批 `E_SEQ_GAP`，不覆盖。
+5. **看板刷新**：动作响应始终返回最新 `board`；前端打开推理板时自动拉一次快照。（真正的多端推送需要新 SSE 通道 = 契约变更，本 PR 不做，记入已知限制）
+6. **频控落盘**：`AccuseLimiter` 状态写 `<dataDir>/deduction-limits.json`，重启后冷却与小时上限仍生效；坏文件从空状态开始。
+7. **`playerOf` 收敛**：新增 `content/lib/players.ts` 的 `playerIdOf`，deduction 模块与服务端共用一份实现。
+
+### 验证
+- 新增 10 例：频控落盘/重启/坏文件/结构、`apply` 带 `expectedSeq`、`playerIdOf`、两问分别结案 + 兼容旧档、`contradicted` 采纳边界。
+- 全量：1116 例 / 1112 通过 / 4 skipped / 0 失败；`check:contract` 9/9；`build:web` 成功。
+
+## 未发布 — 复审 P0（A3）：文档口径对齐实现
+
+- `docs/03` §5.2.13 / §10.29：「不调 LLM」修正为「默认不调；案卷配 `judge.kind="model"` 时每次 `accuse` 最多 3 票」，并在 §10.30 变更表补文档修正行。
+- `docs/03` §5.2.13：补「频控状态落盘，重启后仍生效」「`apply` 带 `expectedSeq`，并发 → `E_SEQ_GAP`」「变更通知当前只有响应内快照，无 SSE 推送」三条语义。
+- `docs/13` 重写：
+  - 新增 §2「`secret` 不是写保护，也不负责出站裁剪」——`/state` 按 `docs/03` §5.2.5 原样返回 attrs；
+  - 新增 §4「模型写入口保护」——`proposal-guard` 规则与「为什么在 `LlmPort` 而不在 Arbiter」；
+  - 判定链补「`contradicted` 只在答案确实不是作者解时采纳」与升级路径；
+  - 重放/幂等补「按问题结案」「`expectedSeq` 并发拒绝」；
+  - 已知限制补 A5 未完成、无多端推送、三票同模型。
+- `docs/12` §6：把「`/state` 不做 secret 过滤」从"等 #74 修"改为「按 `docs/03` 的既有口径，不是 bug」，并列出 `maxFPerAct1`/`maxMarksPerAct`/`closures`/`echo`/`detect`/`window`/`story_counters` 等未接线字段，避免换剧本作者误以为生效；同步 OP 挂载位置已移到 `App`。
+
+## 未发布 — 复审 P0（A5）：答案移出 attrs，契约 3.11.0
+
+- `ModuleOutcome` 新增可选 `data?: unknown`（契约 **3.11.0**，只增字段）：模块把「不该进 `WorldState.attrs` 的运行时状态」交调用方持久化，引擎不解释、原样透传。
+- 新增 `apps/server/src/deduction.state.ts`：`<dataDir>/deduction/<roomId>.json` 运行时投影（`{solved:{questionId→solutionId}, facts[]}`）；缺失/损坏时从 `deduction-audit.jsonl` 的 `accepted=true` confirmed 记录重建。
+- `DeductionService`：调用模块前读投影并以 `caseState` 传入；模块回传的 `data` 合并落盘（原子 tmp→rename）。
+- deduction 模块：
+  - 带 `caseState` 时**不再写** `deduction_solved` / `deduction_facts` / `deduction_verdict`（改由 `data` 回传）；无 `caseState`（对话 intent/旧存档）保留旧写法；
+  - `deduction_board` 快照只给已解开的 **questionId**，不再写 `solutionId`（`/state` 是原值通道，board 是 public）；
+  - `link` 无论是否推出新结论都同步看板。
+- 审计：`guardJudge` 被采用的回落结论补一条 `accepted:true` 记录（投影重建依赖它）；模块审计记录补 `roomId`。
+- 前端：推理板按题禁用已解开的题，显示「已结案 N/M 题」。
+- 文档：`docs/03` §2.2 + §10.31 + 版本头 3.11.0；`docs/13` §2/§5/§7/§10 同步。
+
+### 验证
+- 新增 6 例：投影保存/读取/坏文件重建/房间隔离、服务端传 `caseState` 与落盘、跨请求保持、模块投影模式不写 attrs、board 不含 solutionId、无投影时旧行为不变。
+- 全量：1126 例 / 1122 通过 / 4 skipped / 0 失败；`check:contract` 9/9（3.11.0）；`build:web` 成功。
+
+## 未发布 — 复审 #164 F1（B1/B2）：封口真正闭环
+
+- `proposal-guard` 的解析改成与引擎 `turn.parse.ts` **等价**（平衡括号 + 去尾逗号 + 剥外层围栏），并加对拍测试：同一批原文下 `parseModelObject` 必须等于引擎 `parseTurn`。
+- **fail-closed**：json 模式解析失败 → 抛 `E_LLM_FORMAT`（Turn 自动重问），不再"解析失败就放行"。
+- **只信 `res.raw`**：Turn 只读 raw；`res.json` 与之不一致时以 raw 为准（修「json 干净 / raw 恶意」绕过）。
+- 模型侧**一律禁止 `plot.upsert`**（可凭空造剧情线、改 guard/痕迹/禁说项）；夜间密谋仍走导演通道。
+- 新增回归用例：尾逗号、尾随 `}`、json≠raw、fail-closed、`plot.upsert`、非 json 散文路径、合法 `attr.delta` 不误伤；chain 测试用真 DefaultTurn + 真 store 复现绕过构造，断言 EventLog 无 `entity.created` / `plot.upserted` / `story_step`。
+
+### 验证
+- `proposal-guard.test.ts` 11 例、`proposal-guard.chain.test.ts` 2 例通过。
+- 全量（临时叠加 #157 引擎修复后，Windows 本地）：见提交说明。
+
+## 未发布 — 复审 #164 F2（B3/B5）：投影可恢复 + 旧档不再被遮蔽
+
+- **B5**：`DeductionStateStore.load()` 在没有投影文件时返回 **`undefined`**（不是空对象），模块回落 attrs 旧写法；空投影不落盘。首次端点调用会把旧档里的 `deduction_solved/_facts` 迁移进投影（模块通过 `data` 回传）。
+- **B3**：
+  - `judge.kind="rule"` 的房间也产 `accepted:true` 的 confirmed 审计记录（新增 `auditedRule`），否则投影丢了永久无法重建；
+  - 审计记录统一带 `roomId`；
+  - 投影纳入归档：`SaveArchive` 新增可选 `deduction` 字段（`buildArchive` / `ArchiveSchema` / `export-save` / `import-save`），导入时写回 `data/deduction/<roomId>.json`；**缺失不阻塞导入**（旧档/非推理玩法）。
+- 测试：投影缺失返回 `undefined`、模块真实审计记录（含 roomId）可重建「已结案」、归档 `deduction` round-trip 与坏结构 fail-closed。
+
+### 验证
+- `deduction.state` 5 例、`save-archive` 7 例、deduction 模块 28 例等通过（含真实审计重建用例）。
+
+## 未发布 — 复审 #164 F3+F4（B4/B6）
+
+- **B4 双路径收口**：删除 deduction 模块的 `intent` 与 manifest 的 intents/keywords；`accuse`/`link` 只接受服务端端点（`viaEndpoint`），对话/LLM 工具调用返回提示且**不产提案**（不再写 attrs）；`board` 仍可被 LLM 调用（只读 + public 快照）。
+- **B6 并发与持久化**：
+  - `DeductionService` 改为**先取 `expectedSeq` 再 `snapshot`**（与 map.tick 同规；不再被旧快照骗过）；
+  - 投影写入按房间串行（进程内 mutex）+ 唯一 tmp 名 + `fsync` 后 rename；
+  - 投影落盘失败不再静默：响应新增可选 `warning`（`docs/03 §5.2.13` 已登记），服务端同时 `console.warn`。
+- 测试：B4 收口 3 例（无 viaEndpoint 不产提案 / intent 已删除）、seq 顺序、viaEndpoint 透传、落盘失败 warning、并发 save 串行。
+
+### 验证
+- deduction 模块 46 例、state 6 例、service 12 例通过；全量（临时叠加 #157 后）见提交说明。
+
+## 未发布 — 复审 #164 F5+F6（I1/I2）
+
+- **I1 频控语义**：`AccuseLimiter` 拆成 `check()`（只读，不扣次数）与 `commit()`（动作真正执行后才记账）；失败/中断不消耗配额。写盘改 tmp + fsync + rename 原子写。
+- **I2 按玩家隔离**：投影路径改为 `data/deduction/<roomId>/<actorId>.json`；旧版房间级文件读取时自动迁移；审计记录补 `actorId`，重建按 room+actor 过滤（早期无 actorId 的记录按单玩家兼容）。归档 `deduction` 字段改为 `actorId → 投影`，导出/导入逐个玩家处理。
+- **`playerIdOf` 合流**：`content/modules/map`、`content/modules/story` 的本地 helper 删除，统一用 `content/lib/players.ts`（deduction 模块与 server 已用）。
+- 测试：check/commit 语义（失败不计次）、落盘结构、按玩家隔离、旧档迁移、重建 actor 过滤、归档 actor 映射。
+
+### 验证
+- service 12 例、state 8 例、archive 7 例、deduction 模块 46 例通过。
+
+## 未发布 — 复审 #164 F7+F8（I5/I6/I4）
+
+- **I5 测试补齐**：`proposal-guard.chain` 新增真 `FileStore` 用例（模块合法 `entity.create` 保留、LLM 恶意提案被丢弃）；尾逗号/尾随 `}`/plot.upsert/合法创建/重启/并发/旧档迁移/审计重建均有覆盖；把 UI 文案断言改成结构断言（`proposals`/`data`/`ok`），保留「模型理由不得出现在玩家可见文本」的安全断言。
+- **I6 保护表热重载**：`protectedKeysProvider` 按文件 mtime 重载，坏文件沿用上一份（不放行全部）；bootstrap 改用 provider，换剧本/改 registry 不必重启。
+- **I4 文档**：`docs/03 §10.31` 补「答案去向 / 单实例边界 / 旧档迁移 / 发射码巡检」；`docs/13` 重写 §10 已知限制并新增 §11「复审 #164 闭环记录」。
+
+## 未发布 — 推理引擎自检修复：无投影时不得回落 attrs 写答案
+
+自检发现：`DeductionService` 只在**已有投影**时才传 `caseState`，于是新游戏/旧档的首次指控会走模块的 legacy 分支，把 `deduction_solved`（含 solutionId）写回 attrs —— 等于把 A5 的漏洞重新打开。
+
+修法：
+- 端点**始终**传 `caseState`（新游戏为空投影）+ `migrateLegacy: true`；
+- 模块**任何路径都不再写** `_solved` / `_facts` / `_verdict`（旧档状态只在读取时并入投影）；
+- `warning` 在前端推理板以 `⚠` 前缀展示（之前只写日志/响应，玩家看不到）；
+- 补测试：端点空投影首调用也不写 attrs（data 回传）、服务端参数断言（caseState + migrateLegacy）。
+
+### 验证
+- deduction 模块 46 例 / service 12 例 / state 6 例通过；全量（临时叠加 #157）见提交说明。
+
+## 未发布 — 复审 #165 P1/P2 修复
+
+- **P1-1** 受保护键 provider 首读失败改 **fail-closed**（无缓存即抛错，绝不返回空集合）；bootstrap 启动先 `loadProtectedKeys()` 精确校验。
+- **P1-2** 模型侧 `entity.update` 一律丢弃（防覆写标记实体 tags 伪造推理线索）；chain 用例断言 `entity.updated` 不进 EventLog。
+- **P2** 投影路径文档统一为 `data/deduction/<roomId>/<actorId>.json`（`docs/02`/`docs/03`/`docs/13` + 代码注释）；删除 §2 intent 残留；错误码改 `E_TOOL_NOT_FOUND`、内部异常回 503 `E_STORE_FAULT`；§10.31 表格行拆正；OP 恢复「只看一次」门 + `?op=1` + 仅游戏分支渲染；`link` 补旧档迁移；推理端点包异常收口；accuse 按房间串行（频控原子）。
+- 测试：guard 首读失败/先好后坏/`entity.update`、chain 恶意 `entity.update`、并发 accuse、路由 503、link 迁移。
+
+### 验证
+- guard 14 例、deduction 模块 47 例、service 14 例、route 10 例；全量（临时叠加 #157）见提交说明。
+
+## 未发布 — 复审 #165 第二轮（P1 并发投影 + P2 四条）
+
+- **P1 投影「读-改-写」丢更新**：三种 action（board/link/accuse）全部按房间串行；新增 `DeductionStateStore.update()`——在写链内**重新读取当前投影 → 合并 → 写**，不再用请求开头的 stale `previous` 直接覆盖；`load()` 的旧档迁移也走链内合并；补并发 merge 用例。
+- **P2-3 board 旧档迁移**：`deduction.board` 工具转发 `migrateLegacy`（旧档首开看板即迁移）+ 模块用例。
+- **P2-1 状态码映射**：`E_SEQ_GAP` / `E_STORE_FAULT` → **503 + `retryable:true`**，`E_MODULE_FAULT` 等内部错误 → 500（不再一律 404）；客户端对 board/link 的可重试错误自动重试一次；补路由用例。
+- **P2-2 判定成本**：`E_SEQ_GAP` 有界重试一次（重取 seq 再 apply，**不重跑判定**）；最终失败计入频控（判定已执行），防止用并发冲突绕过配额；`docs/03 §5.2.13` + `docs/13 §7` 写明取舍。
+- **P2-4 chain 证据**：fixture 改为**真实非 canon 标记实体**（`kind=fact` / `origin=system` / tags `investigate`+`plot:`+`actor:`+`leaks:`）+ 扁平 `tags` 参数 + **阳性对照**（同一提案不经 guard 会真的改 tags）；`docs/02` op 表 row4 修正为 `{entityId, name?, tags?, status?}`。
+- **P3**：`entity.tombstone` 与 `entity.update` 同层丢弃；bootstrap 给 `guardLlm` 传 `onDrop` 日志；`types.ts` / `DeductionBoard` 注释修正；`docs/02` 补 `protected-attrs.json` 清单；`docs/03 §7` 补 `E_PRECONDITION` 新触发；`docs/13` §4/§7/§8/§9/§10/§13 同步。
+
+### 验证
+- 本批新增用例：state 并发 merge、service `E_SEQ_GAP` 重试与失败计次、route 503/500 映射、board 迁移、chain 阳性对照。
+- 全量（Windows，临时叠加 #157 引擎修复）：**1154 例 / 1150 通过 / 4 skipped / 0 失败**；`check:contract` 9/9（3.11.0）；`typecheck` 0；`build:web` 成功。
+
+## 未发布 — 处理 #166 review 继承自 #165 的 2 条
+
+- **P1 失败指控被恢复成已结案**：审计 `accepted=true` 只代表判定通过，不再作为恢复依据；新增 `type:"commit"` 提交标记（Arbiter apply 成功后才写，append 走进程内串行队列），`rebuildFromAudit` 只认 commit 标记；补"只有 accepted 不恢复"回归用例。
+- **P2 冲突重试提交旧看板**：E_SEQ_GAP 时不再用旧快照生成的提案重试，改为重读快照、重算投影与提案后再提交一次（仅一次）；指控频控按最终结果计次。测试同步改为"冲突后重算提案（模块跑两次）"。
+- 说明：本分支缺 #157 的 Windows fsync 修复，路由级测试需临时叠加该修复后运行；#157 合并后本修复随 #166 rebase 带入。
+
+## 未发布 — 星露谷式玩法线（#166 压平到 #165 `dee3280`）
+
+> 本分支已 rebase 到最新 #165 head，去掉了临时引擎提交 `815e206`（#157 的 fsync 修复，待 #157 合并后由 base 提供）。
+
+- **物品与社交**：`content/items/catalog.json`、`social` 模块（送礼/每日首聊/礼物偏好图鉴）、`POST /social/:action`（契约 3.12.0）、背包 `InventoryPanel`、NPC 立绘对话 `NpcDialogueBox`。
+- **可玩性 P0–P2**：主线日志/动作条/Toast、校园兼职 `jobs`、睡觉 `rest` + `/rest/sleep`（契约 3.13.0，含 `rest_pending` 续跑）、NPC 主动消息 `whispers` + 微信未读角标、命痕/结局档案、课堂答题 `study.quiz`、线索拼图 `clues`、鼠标点击移动、快捷动作收纳。
+- **复审修复**：送礼整句解析、背包 tombstone、并发好感、姓名遮罩、玩法按钮走 v1、未读水位、恢复标记与冲突重算等（详见 PR #166 评论）。
+
+## 未发布 — 处理 #166 owner 第三轮审阅（P0 基线 + P1/P2）
+
+- **P0**：本分支重建为「#165 `dee3280` + 单一 #166 提交」，去掉临时引擎提交 `815e206`；diff 只含 #166 自身文件。
+- **P1-1**：rest 恢复量改为体力+25/专注+25/饥饿+20（引擎 `maxDeltaPerTurn=25` 上限），docs/03 写明实际恢复量。
+- **P1-2**：`recoverOnly` 路径不再要求宿舍（离开宿舍/换房也能补恢复），docs/03 同步。
+- **P1-3**：§10.32/§10.33 注明错误码 37→40 为引擎发射码补登记，非本批新增业务拒绝码。
+- **P2**：rest 路由 `E_SEQ_GAP`→503 `retryable`、匿名房玩家角色兜底；social cause 改用 `social` 类型；social 测试改用 canon 名「林静/周明远」；新增 social/rest 真实 `app.inject`+FileStore 探针；点击移动不可达点 20 帧后放弃；toast/nudge 定时器卸载清理；局内面板打开时数字键不再穿透候选快选；deduction 大文件拆分（service/limiter、judge/model、module/case-state/plots、测试拆分）。
+- 文档：docs/14 状态同步；CHANGELOG 记录本轮。

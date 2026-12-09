@@ -6,6 +6,10 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { ActorId, Memory, MemoryRecord, Registry, RoomId, Store, Turn, TurnEvent, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import type { ConversationEvent, GossipEvent, MessageDigest, UtteranceModeDef } from "../../../packages/shared/src/contract/v2.ts";
+import { isDeductionAction, type DeductionService } from "./deduction.service.ts";
+import { isSocialAction, type SocialService } from "./social.service.ts";
+import type { RestService } from "./rest.service.ts";
+import type { WhispersService } from "./whispers.service.ts";
 import { projectEventsForPlayer, playerOf, projectStateForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
 import { projectConversationEvents, saveSnapshot, sessionSnapshotPath, type ConversationHostV2 } from "../../../packages/engine/src/v2/index.ts";
 import { DialogueBodySchema, TickBodySchema, TravelBodySchema, zodMessage } from "./map.data.ts";
@@ -93,6 +97,14 @@ export interface AppDeps {
   };
   /** dev/v2：群聊会话宿主（未接线时不注册端点；#90 起会话从独立快照文件恢复，见 bootstrap.ts） */
   conversation?: { host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string };
+  /** 推理板动作（3.9.0）：board / link / accuse，不进回合 */
+  deduction?: DeductionService;
+  /** 社交动作（送礼/聊天，3.12.0） */
+  social?: SocialService;
+  /** 睡觉（3.13.0）：tick 推进到次日 + rest 模块恢复 */
+  rest?: RestService;
+  /** NPC 主动消息（P1）：tick 之后投递到玩家微信 */
+  whispers?: WhispersService;
   /** 管理操作日志 */
   adminLog?: AdminLog;
   /** Cookie 写请求 CSRF 允许的 Origin（authRequired=1 时用） */
@@ -115,6 +127,18 @@ function sseWrite(raw: NodeJS.WritableStream, event: string, data: unknown): voi
 }
 
 /** dev/v2 群聊回合请求：speaker 由 guardRoom 绑定后的 actorId 决定，客户端不能代别人发言 */
+/** 推理板请求体（3.9.0）：只有 accuse 需要 question/answer */
+const SocialBodySchema = z
+  .object({ npcId: z.string().min(1).optional(), itemId: z.string().min(1).optional() })
+  .strict();
+
+const DeductionBodySchema = z
+  .object({
+    question: z.string().min(1).max(64).optional(),
+    answer: z.string().min(1).max(96).optional(),
+  })
+  .strict();
+
 const ConversationBodySchema = z
   .object({
     actorId: z.string().min(1).optional(),
@@ -1222,10 +1246,166 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (actionsPaused(reply)) return reply;
     // viewer：出站事件按调用者自己的视角裁私忆（PR #149 P3）；未登录时由 MapService 回退到玩家角色
     const viewer = access.userId ? playerOf(access.state, access.userId) : undefined;
-    return safe(reply, () => deps.map.tick(roomId, { ...parsed.data, ...(viewer ? { viewer } : {}) }));
+    return safe(reply, async () => {
+    const result = await deps.map.tick(roomId, { ...parsed.data, ...(viewer ? { viewer } : {}) });
+    if (viewer && deps.whispers && (result as { ok?: boolean }).ok !== false) {
+      await deps.whispers.deliver(roomId, viewer);
+    }
+    return result;
+  });
   });
 
-  app.post("/api/v1/rooms/:roomId/map/dialogue", async (req, reply) => {
+  /**
+   * 推理板动作（3.9.0 / §5.2.13）：board / link / accuse。
+   * 与对话回合解耦——判定是纯函数，写入仍经 Arbiter（atomic，cause=tick）。
+   */
+  app.post("/api/v1/rooms/:roomId/deduction/:action", async (req, reply) => {
+    const { roomId, action } = req.params as { roomId: string; action: string };
+    if (!isDeductionAction(action)) {
+      return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "action 只能是 board / link / accuse" });
+    }
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = DeductionBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    if (action === "accuse" && (!parsed.data.question || !parsed.data.answer)) {
+      return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "accuse 需要 {question, answer}" });
+    }
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access) return reply;
+    if (actionsPaused(reply)) return reply;
+    if (!deps.deduction) {
+      return reply.code(404).send({ ok: false, code: "E_TOOL_UNKNOWN", message: "推理板未装配" });
+    }
+    const viewer = access.userId ? playerOf(access.state, access.userId) : undefined;
+    // 内部异常（store/投影坏档等）必须回契约错误体，不能冒成 500（#165 P2-7）
+  let result: Awaited<ReturnType<typeof deps.deduction.run>>;
+  try {
+    result = await deps.deduction.run(roomId, action, parsed.data, viewer);
+  } catch (e) {
+    console.error("[deduction] route 执行失败", e);
+    return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "推理板服务暂时不可用，请稍后重试" });
+  }
+    if (!result.ok) {
+      const code = result.code ?? "E_TOOL_UNKNOWN";
+      const status =
+        code === "E_SCHEMA_INVALID"
+          ? 400
+          : code === "E_PRECONDITION"
+            ? 409
+            : code === "E_RATE_LIMITED"
+              ? 429
+              : code === "E_TOOL_NOT_FOUND" || code === "E_TOOL_UNKNOWN"
+                ? 404
+                : code === "E_SEQ_GAP" || code === "E_STORE_FAULT"
+                  ? 503
+                  : 500;
+      // 契约语义（#165 P2-1）：E_SEQ_GAP=可重试写入冲突；E_STORE_FAULT=存储故障；
+      // 其余内部错误 500，不再一律 404（404 表示"不存在"，客户端会误判）
+      const retryable = result.retryable === true || code === "E_SEQ_GAP" || code === "E_STORE_FAULT";
+      return reply
+        .code(status)
+        .send({ ok: false, code, message: result.message ?? "", ...(retryable ? { retryable: true } : {}) });
+    }
+    return {
+      ok: true,
+      facts: result.facts,
+      applied: result.applied,
+      board: result.board,
+      ...(result.warning ? { warning: result.warning } : {}),
+    };
+  });
+  /**
+ * 社交动作（3.12.0）：送礼 / 聊天。
+ * 与推理板端点同构——不进回合、不占额度，直接调 social 模块工具并经 Arbiter 落库。
+ */
+app.post("/api/v1/rooms/:roomId/social/:action", async (req, reply) => {
+  const { roomId, action } = req.params as { roomId: string; action: string };
+  if (!isSocialAction(action)) {
+    return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "action 只能是 gift / talk" });
+  }
+  if (!(await roomGate(roomId, reply))) return reply;
+  const parsed = SocialBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) return schemaError(zodMessage(parsed.error));
+  const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+  if (!access) return reply;
+  if (actionsPaused(reply)) return reply;
+  if (!deps.social) {
+    return reply.code(404).send({ ok: false, code: "E_TOOL_UNKNOWN", message: "社交服务未装配" });
+  }
+  const placeholders = unknownPlaceholders(access.state, deps.appearance);
+  // #166 P2：匿名部署下守卫已放行的单人房，回退到房间里的玩家角色（登录账号仍按 userId 绑定）
+  const fallbackPlayer = access.state.room.members.find((m) => m.role === "player")?.actorId;
+  const viewer = access.userId ? playerOf(access.state, access.userId) : fallbackPlayer;
+  if (!viewer) {
+    return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "无法解析玩家角色" });
+  }
+  let result: Awaited<ReturnType<typeof deps.social.run>>;
+  try {
+    result = await deps.social.run(roomId, viewer, action, parsed.data);
+  } catch (e) {
+    console.error("[social] route 执行失败", e);
+    return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "社交服务暂时不可用，请稍后重试" });
+  }
+  if (!result.ok) {
+    const code = result.code ?? "E_PRECONDITION";
+    const status =
+      code === "E_SCHEMA_INVALID"
+        ? 400
+        : code === "E_PRECONDITION"
+          ? 409
+          : code === "E_RATE_LIMITED"
+            ? 429
+            : code === "E_REF_NOT_FOUND" || code === "E_TOOL_NOT_FOUND" || code === "E_TOOL_UNKNOWN"
+              ? 404
+              : code === "E_SEQ_GAP" || code === "E_STORE_FAULT"
+                ? 503
+                : 500;
+    const retryable = result.retryable === true || code === "E_SEQ_GAP" || code === "E_STORE_FAULT";
+    return reply
+      .code(status)
+      .send({ ok: false, code, message: maskNamesDeep(result.message ?? "", placeholders), ...(retryable ? { retryable: true } : {}) });
+  }
+  return { ok: true, facts: maskNamesDeep(result.facts, placeholders), applied: result.applied };
+});
+/** 睡觉（3.13.0）：宿舍 + 傍晚/晚上 → tick 推进到次日早上 + rest 模块恢复状态。 */
+app.post("/api/v1/rooms/:roomId/rest/sleep", async (req, reply) => {
+  const { roomId } = req.params as { roomId: string };
+  if (!(await roomGate(roomId, reply))) return reply;
+  const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+  if (!access) return reply;
+  if (actionsPaused(reply)) return reply;
+  if (!deps.rest) return reply.code(404).send({ ok: false, code: "E_TOOL_UNKNOWN", message: "休息服务未装配" });
+  // 与 social 一致：匿名部署下守卫放行的单人房回退到房间玩家角色
+  const restFallback = access.state.room.members.find((m) => m.role === "player")?.actorId;
+  const viewer = access.userId ? playerOf(access.state, access.userId) : restFallback;
+  if (!viewer) return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "无法解析玩家角色" });
+  let result: Awaited<ReturnType<typeof deps.rest.sleep>>;
+  try {
+    result = await deps.rest.sleep(roomId, viewer);
+  } catch (e) {
+    console.error("[rest] route 执行失败", e);
+    return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "睡觉失败，请稍后重试" });
+  }
+  if (!result.ok) {
+    const code = result.code ?? "E_PRECONDITION";
+    // 与 social/deduction 对齐：序号冲突/存储故障 503 可重试，业务前置 409
+    const status =
+      code === "E_SCHEMA_INVALID"
+        ? 400
+        : code === "E_PRECONDITION"
+          ? 409
+          : code === "E_REF_NOT_FOUND" || code === "E_TOOL_NOT_FOUND" || code === "E_TOOL_UNKNOWN"
+            ? 404
+            : code === "E_SEQ_GAP" || code === "E_STORE_FAULT"
+              ? 503
+              : 500;
+    const retryable = result.retryable === true || code === "E_SEQ_GAP" || code === "E_STORE_FAULT";
+    return reply.code(status).send({ ok: false, code, message: result.message ?? "", ...(retryable ? { retryable: true } : {}) });
+  }
+  if (deps.whispers) await deps.whispers.deliver(roomId, viewer);
+  return { ok: true, facts: result.facts, applied: result.applied, day: result.day, phase: result.phase };
+});
+app.post("/api/v1/rooms/:roomId/map/dialogue", async (req, reply) => {
     const { roomId } = req.params as { roomId: string };
     if (!(await roomGate(roomId, reply))) return reply;
     const parsed = DialogueBodySchema.safeParse(req.body ?? {});
