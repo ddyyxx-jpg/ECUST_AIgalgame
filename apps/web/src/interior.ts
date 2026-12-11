@@ -14,6 +14,23 @@ export interface InteriorSpot {
   kind: "service" | "area" | "facility";
 }
 
+/** 剧情道具：只画在室内图上，不参与 NPC 对话；目前用于闭架案的担架。 */
+export interface InteriorProp {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  kind: "stretcher" | "story";
+  /** 场景里的小图标（story 用） */
+  icon?: string;
+  /** 靠近后按钮上的文字；不写则用「查看 + name」 */
+  action?: string;
+  /** 只查看时显示的线索文本，不推进任务 */
+  inspect?: string;
+  /** 这个物件只对哪些行动生效（避免提前把后面的线索点出来） */
+  taskIds?: string[];
+}
+
 export interface InteriorMap {
   /** public 下的底图 */
   image: string;
@@ -24,6 +41,7 @@ export interface InteriorMap {
   /** 出口（走到附近点它就能回到大地图） */
   exit: { x: number; y: number };
   spots: InteriorSpot[];
+  props?: InteriorProp[];
 }
 
 const W = 1600;
@@ -32,17 +50,24 @@ const H = 1200;
 const SPAWN = { x: 800, y: 940 };
 const EXIT = { x: 800, y: 1150 };
 
-function mk(image: string, spots: InteriorSpot[]): InteriorMap {
-  return { image, width: W, height: H, spawn: { ...SPAWN }, exit: { ...EXIT }, spots };
+function mk(image: string, spots: InteriorSpot[], props?: InteriorProp[]): InteriorMap {
+  return { image, width: W, height: H, spawn: { ...SPAWN }, exit: { ...EXIT }, spots, ...(props ? { props } : {}) };
 }
 
 export const LIBRARY_INTERIOR = mk("/map/library-interior.png", [
   { id: "lib_counter", name: "借阅台", x: 800, y: 470, kind: "service" },
   { id: "lib_reading", name: "自习区", x: 800, y: 230, kind: "area" },
   { id: "lib_shelf_w", name: "西书架区", x: 270, y: 500, kind: "area" },
+  { id: "lib_closed", name: "闭架库（三楼）", x: 500, y: 500, kind: "area" },
   { id: "lib_shelf_e", name: "东书架区", x: 1330, y: 500, kind: "area" },
   { id: "lib_digital", name: "电子阅览室", x: 1315, y: 970, kind: "facility" },
   { id: "lib_stairs", name: "楼梯", x: 210, y: 980, kind: "facility" },
+], [
+  { id: "lib_stretcher", name: "担架", x: 640, y: 830, kind: "stretcher", action: "查看工作证", inspect: "工作证上写着：周文英，五十二岁，闭架库管理员。发现时间是今晚 20:10，尸体还没凉透。", taskIds: ["t1"] },
+  { id: "lib_keyboard", name: "钥匙板", x: 880, y: 560, kind: "story", icon: "钥", action: "看钥匙板", inspect: "钥匙板上少了一个钩子。标签还留着：闭架库备用。", taskIds: ["t2"] },
+  { id: "lib_doorlock", name: "闭架库门锁", x: 520, y: 610, kind: "story", icon: "锁", action: "看门锁", inspect: "锁孔里有新鲜黄铜划痕。周文英的钥匙插不进去——她口袋里那把是书柜钥匙。", taskIds: ["t4"] },
+  { id: "lib_keymachine", name: "旧钥匙机", x: 1320, y: 1080, kind: "story", icon: "钥", action: "查配钥匙记录", inspect: "旧钥匙机的登记本上，10 月 12 日有一条配闭架库钥匙的记录；字迹是古籍部老师的。", taskIds: ["t5"] },
+  { id: "lib_cart", name: "书车", x: 800, y: 700, kind: "story", icon: "车", action: "查书车", inspect: "书车夹层里有黄铜屑；车沿上还有一小片干了的暗红痕迹。", taskIds: ["t12"] },
 ]);
 
 export const CLASSROOM_INTERIOR = mk("/map/in-classroom.png", [
@@ -58,6 +83,8 @@ export const CLASSROOM_INTERIOR = mk("/map/in-classroom.png", [
   { id: "cls_15", name: "教室 15", x: 965, y: 905, kind: "area" },
   { id: "cls_16", name: "教室 16", x: 1315, y: 905, kind: "area" },
   { id: "cls_hall", name: "走廊", x: 800, y: 1050, kind: "area" },
+], [
+  { id: "cls_book", name: "掏空的书", x: 1080, y: 660, kind: "story", icon: "书", action: "查看掏空的书", inspect: "《四库全书总目》的书脊是新粘的，书页被掏空；扉页没有 1985 年捐赠小方印。", taskIds: ["t13"] },
 ]);
 
 export const CANTEEN_INTERIOR = mk("/map/in-canteen.png", [
@@ -88,6 +115,8 @@ export const DORM_INTERIOR = mk("/map/in-dorm.png", [
   { id: "dorm_corridor", name: "走道", x: 800, y: 435, kind: "area" },
   { id: "dorm_bath", name: "盥洗 / 洗衣", x: 1220, y: 235, kind: "facility" },
   { id: "dorm_activity", name: "公共活动室", x: 460, y: 235, kind: "area" },
+], [
+  { id: "dorm_bookcase", name: "床头书柜", x: 380, y: 700, kind: "story", icon: "柜", action: "打开床头书柜", inspect: "书柜里有一只铁皮盒，盒里是现金、收据和几张旧照片；账本最后一笔停在 10 月 20 日。", taskIds: ["t10"] },
 ]);
 
 export const LAB_INTERIOR = mk("/map/in-lab.png", [
@@ -103,12 +132,16 @@ export const INFO_INTERIOR = mk("/map/in-info.png", [
   { id: "info_room", name: "机房", x: 305, y: 400, kind: "facility" },
   { id: "info_read", name: "自习区", x: 1290, y: 370, kind: "area" },
   { id: "info_report", name: "报告厅", x: 1290, y: 900, kind: "area" },
+], [
+  { id: "info_archive", name: "1985 年档案柜", x: 1290, y: 370, kind: "story", icon: "档", action: "翻 1985 年清单", inspect: "清单列了十二种书，馆里只登记十一种；第十二行墨色更深，扉页没有捐赠小方印。", taskIds: ["t6"] },
 ]);
 
 export const ACTIVITY_INTERIOR = mk("/map/in-activity.png", [
   { id: "act_a", name: "A 区", x: 520, y: 400, kind: "area" },
   { id: "act_b", name: "B 区", x: 800, y: 400, kind: "area" },
   { id: "act_c", name: "C 区", x: 1080, y: 400, kind: "area" },
+], [
+  { id: "act_roster", name: "名册", x: 800, y: 620, kind: "story", icon: "册", action: "把名册放在桌上", inspect: "名册、账本和物证都在你手里；活动中心的彩排声从门缝里漏出来。", taskIds: ["t15"] },
 ]);
 
 /** 室内 NPC 的落位（按索引轮换，保证同馆内几个人不重叠） */

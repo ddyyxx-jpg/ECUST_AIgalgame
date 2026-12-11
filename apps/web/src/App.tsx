@@ -1248,6 +1248,7 @@ await runTurn(
         {tab === "chat" && (
           <ChatPanel
             state={state}
+            scenario={scenario}
             panels={panels}
             pos={pos}
             lines={visibleLines}

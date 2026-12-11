@@ -1176,3 +1176,280 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
   cursor: pointer;
 }
 .v2-auto-round:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 任务索引 HUD：只露当前 + 下一件；可收起。 */
+.task-hud {
+  position: absolute;
+  left: 14px;
+  top: 92px;
+  z-index: 56;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: min(310px, calc(100vw - 28px));
+  pointer-events: none;
+}
+.task-hud > * { pointer-events: auto; }
+.task-hud-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid rgba(217, 182, 114, .55);
+  border-radius: 8px;
+  background: rgba(12, 16, 24, .88);
+  color: #e9e3d4;
+  font: 600 12px/1.2 "Microsoft YaHei", sans-serif;
+  letter-spacing: .04em;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0,0,0,.3);
+}
+.task-hud-btn:hover { border-color: #d9b672; background: rgba(31, 40, 34, .95); }
+.task-hud-btn b { color: #d9b672; font-size: 11px; }
+.task-panel {
+  width: 100%;
+  padding: 11px 12px 10px;
+  border: 1px solid rgba(217, 182, 114, .38);
+  border-radius: 10px;
+  background: rgba(10, 14, 20, .94);
+  color: #e8e1d1;
+  box-shadow: 0 10px 28px rgba(0,0,0,.42);
+}
+.task-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+  color: #d9b672;
+  font: 600 10px/1.2 "Microsoft YaHei", sans-serif;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+.task-panel-head b { margin-left: auto; color: #a9b8a9; letter-spacing: 0; }
+.task-close {
+  width: 22px; height: 22px; padding: 0;
+  border: 0; border-radius: 50%;
+  background: rgba(255,255,255,.08);
+  color: #d7d1c2; font-size: 15px; line-height: 22px; cursor: pointer;
+}
+.task-close:hover { background: rgba(255,255,255,.16); }
+.task-current h3 {
+  margin: 0 0 3px;
+  color: #f0e8d6;
+  font: 700 15px/1.35 "Noto Serif SC", "Songti SC", serif;
+}
+.task-place {
+  margin: 0 0 7px;
+  color: #a9b7a7; font: 11px/1.3 "Microsoft YaHei", sans-serif;
+}
+.task-detail { margin: 0 0 7px; color: #d6d0c1; font-size: 12px; line-height: 1.55; }
+.task-reason { margin: 0; color: #9da99e; font-size: 11px; line-height: 1.5; }
+.task-reason span { color: #b8955d; }
+.task-next {
+  margin: 9px 0 0; padding-top: 8px;
+  border-top: 1px dashed rgba(217, 182, 114, .22);
+  color: #b9c0b1; font-size: 11px; line-height: 1.45;
+}
+.task-next span { color: #d9b672; margin-right: 6px; }
+.task-progress {
+  margin: 8px 0 0;
+  color: #78857b; font-size: 10px; letter-spacing: .02em;
+}
+.task-complete-log {
+  padding: 7px 11px;
+  border: 1px solid rgba(136, 190, 139, .45);
+  border-radius: 7px;
+  background: rgba(24, 48, 32, .92);
+  color: #b9e6b6;
+  font: 600 11px/1.4 "Microsoft YaHei", sans-serif;
+  animation: task-complete-in .22s ease-out;
+}
+@keyframes task-complete-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (max-width: 620px) {
+  .task-hud { top: 84px; left: 10px; width: min(286px, calc(100vw - 20px)); }
+  .task-panel { padding: 10px; }
+}
+.task-complete-log { white-space: pre-line; max-width: 310px; line-height: 1.55; }
+/* 任务 HUD 必须让开左上角小地图（168×118）。 */
+.task-hud { top: 144px; }
+@media (max-width: 620px) {
+  .task-hud { top: 116px; }
+}
+.task-reveal {
+  margin: 9px 0 0;
+  padding: 8px 10px;
+  border-left: 2px solid #b8955d;
+  background: rgba(217, 182, 114, .07);
+  border-radius: 0 5px 5px 0;
+}
+.task-reveal span {
+  display: block;
+  margin-bottom: 3px;
+  color: #b8955d;
+  font: 600 9px/1.2 "Microsoft YaHei", sans-serif;
+  letter-spacing: .14em;
+}
+.task-reveal p {
+  margin: 0;
+  color: #c8c2b3;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+/* 室内剧情道具：目前只有闭架案担架。纯 CSS，不依赖新贴图。 */
+.interior-prop {
+  position: absolute;
+  width: 92px;
+  height: 46px;
+  transform: translate(-50%, -50%) rotate(-7deg);
+  pointer-events: none;
+  filter: drop-shadow(0 5px 4px rgba(0,0,0,.45));
+  z-index: 3;
+}
+.interior-prop.stretcher .prop-frame {
+  position: absolute;
+  left: 3px;
+  bottom: 9px;
+  width: 84px;
+  height: 7px;
+  background: #4d3a27;
+  border: 2px solid #24180f;
+  border-radius: 2px;
+}
+.interior-prop.stretcher .prop-frame::before,
+.interior-prop.stretcher .prop-frame::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  width: 3px;
+  height: 12px;
+  background: #24180f;
+}
+.interior-prop.stretcher .prop-frame::before { left: 9px; }
+.interior-prop.stretcher .prop-frame::after { right: 9px; }
+.interior-prop.stretcher .prop-sheet {
+  position: absolute;
+  left: 14px;
+  bottom: 15px;
+  width: 64px;
+  height: 17px;
+  border: 2px solid #4a4a46;
+  border-radius: 42% 44% 18% 18%;
+  background: #d9d4c7;
+}
+.interior-prop.stretcher .prop-sheet::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #3a3330;
+  border: 2px solid #211d1b;
+}
+.interior-prop.stretcher .prop-stain {
+  position: absolute;
+  left: 45px;
+  bottom: 19px;
+  width: 16px;
+  height: 9px;
+  border-radius: 55% 45% 50% 40%;
+  background: #6e201e;
+  opacity: .85;
+}
+.interior-prop.stretcher > span {
+  position: absolute;
+  left: 50%;
+  top: 38px;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(14, 17, 22, .82);
+  color: #e4d8c0;
+  font: 11px/1.35 "Microsoft YaHei", sans-serif;
+  white-space: nowrap;
+}
+.task-current-head { display:flex; align-items:flex-start; gap:8px; }
+.task-current-head h3 { flex:1; }
+.task-do {
+  flex:none;
+  margin-top:1px;
+  padding:3px 8px;
+  border:1px solid rgba(217,182,114,.5);
+  border-radius:5px;
+  background:rgba(217,182,114,.12);
+  color:#d9b672;
+  font:600 10px/1.2 "Microsoft YaHei", sans-serif;
+  cursor:pointer;
+}
+.task-do:hover { background:rgba(217,182,114,.22); }
+.interior-prop-action {
+  position: absolute;
+  z-index: 6;
+  transform: translate(-50%, -160%);
+  padding: 5px 10px;
+  border: 1px solid #d9b672;
+  border-radius: 6px;
+  background: rgba(20, 22, 24, .94);
+  color: #f0e2bd;
+  font: 600 12px/1.2 "Microsoft YaHei", sans-serif;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0,0,0,.45);
+  animation: prop-action-in .18s ease-out;
+}
+.interior-prop-action:hover { background: #3a3020; }
+.interior-prop-action:disabled { opacity: .55; cursor: not-allowed; }
+@keyframes prop-action-in {
+  from { opacity: 0; transform: translate(-50%, -140%); }
+  to { opacity: 1; transform: translate(-50%, -160%); }
+}
+
+/* 普通剧情道具：一个可辨认的小图标，标签只在靠近/当前行动时出现。 */
+.interior-prop.story {
+  width: 40px;
+  height: 40px;
+  transform: translate(-50%, -50%);
+}
+.interior-prop.story .prop-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin: 3px;
+  border: 2px solid #2b2218;
+  border-radius: 6px;
+  background: #d8c9a8;
+  color: #3a2b1b;
+  font: 700 15px/1 "Microsoft YaHei", sans-serif;
+  box-shadow: inset 0 -4px 0 rgba(0,0,0,.14), 0 4px 5px rgba(0,0,0,.35);
+}
+.interior-prop.story .prop-label {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: 43px;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(14, 17, 22, .85);
+  color: #e4d8c0;
+  font: 11px/1.35 "Microsoft YaHei", sans-serif;
+  white-space: nowrap;
+}
+.interior-prop.story .prop-label.show { display: block; }
+.task-clue {
+  margin: 0 0 7px;
+  padding: 6px 8px;
+  border-left: 2px solid #8a6b3a;
+  background: rgba(180, 145, 80, .08);
+  color: #c9b98f;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.task-clue span { color: #d9b672; }

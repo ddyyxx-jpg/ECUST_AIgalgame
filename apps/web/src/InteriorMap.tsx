@@ -39,6 +39,12 @@ export interface InteriorMapProps {
   onTalk: (actorId: string, name: string) => void;
   /** 点出口：回到校园大地图 */
   onExit: () => void;
+  /** 走到剧情道具附近（例如担架）：null = 离开范围 */
+  onNearProp?: (id: string | null) => void;
+  /** 点剧情道具旁的互动按钮；由上层决定这是不是当前任务 */
+  onInteractProp?: (id: string) => void;
+  /** 当前行动 id：只有对应任务的道具才显示互动按钮，避免提前点后面的线索 */
+  activeTaskId?: string | null;
 }
 
 export default function InteriorMap({
@@ -49,6 +55,9 @@ export default function InteriorMap({
   busy,
   onTalk,
   onExit,
+  onNearProp,
+  onInteractProp,
+  activeTaskId,
 }: InteriorMapProps) {
   const { width: W, height: H } = interior;
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -60,12 +69,16 @@ export default function InteriorMap({
   const [ready, setReady] = useState(false);
   const [nearNpc, setNearNpc] = useState<{ id: string; name: string } | null>(null);
   const [nearExit, setNearExit] = useState(false);
+  const [nearProp, setNearProp] = useState<string | null>(null);
   /** 出口同样要"离开过一次范围"才武装，避免刚进门就触发离开 */
   const exitArmedRef = useRef(false);
   const exitDwellRef = useRef<{ since: number; fired: boolean }>({ since: 0, fired: false });
   const exitRingRef = useRef<SVGCircleElement | null>(null);
   const onExitRef = useRef(onExit);
   onExitRef.current = onExit;
+  const onNearPropRef = useRef(onNearProp);
+  onNearPropRef.current = onNearProp;
+  const lastNearPropRef = useRef<string | null>(null);
   // probe 的 interval 闭包拿不到最新 props.busy：回合 streaming 时不能把人退出室内
   const busyRef = useRef(busy);
   busyRef.current = busy;
@@ -209,6 +222,22 @@ export default function InteriorMap({
       }
       setNearNpc((prev) => (prev?.id === best?.id ? prev : best));
 
+      // 剧情道具（担架）：只在进出范围时通知上层，避免每 160ms 触发 React 更新。
+      let bestProp: string | null = null;
+      let bestPropD = 120;
+      for (const prop of interior.props ?? []) {
+        const d = Math.hypot(prop.x - p.x, prop.y - p.y);
+        if (d < bestPropD) {
+          bestPropD = d;
+          bestProp = prop.id;
+        }
+      }
+      if (bestProp !== lastNearPropRef.current) {
+        lastNearPropRef.current = bestProp;
+        setNearProp(bestProp);
+        onNearPropRef.current?.(bestProp);
+      }
+
       // 靠近出口满 1.5 秒自动离开（和大地图进室内同一套手感）
       const near = Math.hypot(interior.exit.x - p.x, interior.exit.y - p.y) < EXIT_DIST;
       setNearExit(near);
@@ -238,7 +267,7 @@ export default function InteriorMap({
     probe();
     const timer = window.setInterval(probe, PROBE_MS);
     return () => window.clearInterval(timer);
-  }, [ready, npcs, interior.exit]);
+  }, [ready, npcs, interior.exit, interior.props]);
 
   return (
     <div
@@ -258,6 +287,46 @@ export default function InteriorMap({
             <span>{s.name}</span>
           </div>
         ))}
+
+        {interior.props
+          ?.filter((p) => p.kind === "stretcher" || p.taskIds?.includes(activeTaskId ?? "") || nearProp === p.id)
+          .map((p) => {
+            const labelVisible = p.kind === "stretcher" || nearProp === p.id || p.taskIds?.includes(activeTaskId ?? "");
+            return (
+              <div
+                key={p.id}
+                className={`interior-prop ${p.kind}`}
+                style={{ left: Math.round(p.x * SCALE), top: Math.round(p.y * SCALE) }}
+                aria-label={p.name}
+              >
+                {p.kind === "stretcher" ? (
+                  <>
+                    <i className="prop-frame" />
+                    <i className="prop-sheet" />
+                    <i className="prop-stain" />
+                  </>
+                ) : (
+                  <b className="prop-icon">{p.icon ?? "物"}</b>
+                )}
+                <span className={`prop-label${labelVisible ? " show" : ""}`}>{p.name}</span>
+              </div>
+            );
+          })}
+
+        {onInteractProp && nearProp && interior.props
+          ?.filter((p) => p.id === nearProp && (!p.taskIds || p.taskIds.includes(activeTaskId ?? "")))
+          .map((p) => (
+            <button
+              key={`${p.id}-action`}
+              type="button"
+              className="interior-prop-action"
+              style={{ left: Math.round(p.x * SCALE), top: Math.round(p.y * SCALE) }}
+              disabled={busy}
+              onClick={() => onInteractProp(p.id)}
+            >
+              {p.action ?? `查看${p.name}`}
+            </button>
+          ))}
 
         {npcs.map((n) => {
           const isNear = nearNpc?.id === n.id;

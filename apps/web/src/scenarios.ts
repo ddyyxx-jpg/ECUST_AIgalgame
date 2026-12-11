@@ -9,6 +9,38 @@
 import { request, unwrap } from "./http.ts";
 import type { SuggestionInput } from "./candidates.ts";
 
+export interface Briefing {
+  identity: string;
+  situation: string;
+  objective: string;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  detail: string;
+  location: string;
+  reason: string;
+  /** 当前行动已知线索（展示用，不直接给答案） */
+  clue?: string;
+  /** 临时事实门：每一组至少命中一个词，全部组命中才推进 */
+  gateGroups?: string[][];
+  /** 地点/对象都对、但事实没说全时给玩家的提示 */
+  failHint?: string;
+  /** 临时版：命中事实门后由本地显示的 NPC 确定回答 */
+  gateReply?: string;
+  /** 最终选择：按命中词给不同的收束文本 */
+  choiceReplies?: { match: string[]; reply: string }[];
+  doneOnTalk?: string;
+  doneAtLoc?: string;
+  /** 室内剧情道具：必须在它附近（例如担架） */
+  doneNearProp?: string;
+  doneKeywords?: string[];
+  actionCue?: string;
+  /** 完成时给玩家看的具体发现 */
+  reveal?: string;
+}
+
 export interface Scenario {
   id: string;
   name: string;
@@ -25,6 +57,10 @@ export interface Scenario {
    * 新内容是 `{text, kind}`；旧字符串仍可读，展示层回退到 action。
    */
   suggestions?: SuggestionInput[];
+  /** 开局身份卡：只写玩家此刻知道的自己 */
+  briefing?: Briefing;
+  /** 任务索引：一条对应一个玩家动作，前端只露当前 + 下一件 */
+  tasks?: Task[];
 }
 
 /**

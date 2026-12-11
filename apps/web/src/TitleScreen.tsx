@@ -149,7 +149,7 @@ export default function TitleScreen({
       </div>
 
       <div className="title-card">
-        <p className="title-mark">ECUST · 奉贤校区 · 九月</p>
+        <p className="title-mark">ECUST · 奉贤校区 · 十月</p>
         <h1 className="title-name">
           AI <span>校园</span>
         </h1>

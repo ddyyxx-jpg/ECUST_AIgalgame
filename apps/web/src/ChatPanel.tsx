@@ -20,6 +20,9 @@ import { interiorFor, interiorNpcSpot } from "./interior.ts";
 import { planNpcTalk } from "./npc-presence.ts";
 import { validateUtteranceDraft } from "./conversation-api.ts";
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
+import type { Scenario } from "./scenarios.ts";
+import TaskHud from "./TaskHud.tsx";
+import { actionCueFor, currentTask, gateMatches, loadTaskDone, loadTaskOpen, saveTaskDone, saveTaskOpen, taskMatches } from "./tasks.ts";
 import { phaseLabel } from "./ui.ts";
 import type { Line, LineKind } from "./ui.ts";
 
@@ -30,6 +33,8 @@ type BlockedNpc =
 
 export interface ChatPanelProps {
   state: WorldState | null;
+  /** 当前开局：任务索引从它读取，不把任务文案硬编码进前端 */
+  scenario: Scenario | null;
   panels: ViewPatch["panels"];
   pos: ViewPatch["position"];
   lines: Line[];
@@ -84,6 +89,7 @@ export interface ChatPanelProps {
 
 export default function ChatPanel({
   state,
+  scenario,
   panels,
   pos,
   lines,
@@ -125,11 +131,22 @@ export default function ChatPanel({
   const [inside, setInside] = useState<string | null>(null);
   /** 刚点了入口、等世界状态真的走到该场景后再切渲染 */
   const [enteringInterior, setEnteringInterior] = useState<string | null>(null);
+  /** 只自动进入一次：闭架线开场在图书馆三楼，先让玩家看到馆内而不是校门。 */
+  const autoEnteredStoryRef = useRef(false);
   /** v2 demo：当前说话类型（mode）与动作文本（action）；仅在 v2Modes 提供时显示 */
   const [mode, setMode] = useState("broadcast");
   const [action, setAction] = useState("");
   // 进房后用户尚未选择说话类型/输入内容时，不提前弹校验提示（避免一进房就报"请填写说话内容或动作"）
   const [v2Touched, setV2Touched] = useState(false);
+  /** 任务进度只存在本地；切换房间/开局时按 roomId + scenarioId 重新读 */
+  const [taskDone, setTaskDone] = useState<string[]>([]);
+  const [taskOpen, setTaskOpen] = useState(loadTaskOpen);
+  const [taskNotice, setTaskNotice] = useState<string | null>(null);
+  const [lastReveal, setLastReveal] = useState<string | null>(null);
+  const [nearStoryProp, setNearStoryProp] = useState<string | null>(null);
+  const taskNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** v2 的 view.position 在开局可能为空；地点以房间权威状态兜底，否则任务永远判不到地点。 */
+  const currentLocId = pos?.locId || state?.room.scene.locId || "";
   const logRef = useRef<HTMLDivElement | null>(null);
   // 是否"跟着最新一条走"：玩家往上翻历史时不打扰，回到底部附近后自动恢复跟随
   const stickRef = useRef(true);
@@ -145,6 +162,81 @@ export default function ChatPanel({
   useEffect(() => {
     busyRef.current = busy;
   }, [busy]);
+
+  useEffect(() => {
+    setTaskDone(loadTaskDone(roomId, scenario?.id));
+    setTaskNotice(null);
+    setLastReveal(null);
+  }, [roomId, scenario?.id]);
+
+  useEffect(() => () => {
+    if (taskNoticeTimer.current) clearTimeout(taskNoticeTimer.current);
+  }, []);
+
+  /**
+   * 任务完成只看"这一次玩家真的发了什么"：地点 + 对话对象 + 关键词都满足。
+   * 点开 NPC 不算；路过不算；只发"你好"也不算。
+   */
+  const completeTask = (actionText: string, targetId: string | null = talking?.id ?? null): boolean => {
+    const task = currentTask(scenario?.tasks, taskDone);
+    const locId = currentLocId;
+    if (!task || !taskMatches(task, actionText, locId, targetId, nearStoryProp)) return false;
+    if (!gateMatches(task, actionText)) {
+      setTaskNotice(task.failHint ?? "他还在绕。你还没把关键事实说出来。");
+      if (taskNoticeTimer.current) clearTimeout(taskNoticeTimer.current);
+      taskNoticeTimer.current = setTimeout(() => setTaskNotice(null), 4500);
+      return false;
+    }
+    const next = [...taskDone, task.id];
+    setTaskDone(next);
+    saveTaskDone(roomId, scenario?.id, next);
+    const reveal = task.reveal ? `\n${task.reveal}` : "";
+    setTaskNotice(`✓ 行动完成：${task.title}${reveal}`);
+    setLastReveal(task.reveal ?? null);
+    if (taskNoticeTimer.current) clearTimeout(taskNoticeTimer.current);
+    taskNoticeTimer.current = setTimeout(() => setTaskNotice(null), 8000);
+    return true;
+  };
+
+  const gateReplyFor = (task: { gateReply?: string; choiceReplies?: { match: string[]; reply: string }[] }, text: string): string => {
+    const choice = task.choiceReplies?.find((item) =>
+      item.match.some((word) => text.includes(word)),
+    );
+    return choice?.reply ?? task.gateReply ?? "";
+  };
+
+  /** 当前任务要求找某个 NPC 时，候选/输入框没选中人也能落到正确对象上。 */
+  const taskTalkTarget = (): { id: string; name: string } | null => {
+    const task = currentTask(scenario?.tasks, taskDone);
+    if (!task?.doneOnTalk) return null;
+    if (task.doneAtLoc && task.doneAtLoc !== currentLocId) return null;
+    return {
+      id: task.doneOnTalk,
+      name: state?.entities[task.doneOnTalk]?.name ?? "对方",
+    };
+  };
+
+  const pickWithTask = (text: string, target?: { id: string; name: string } | null): Promise<void> | undefined => {
+    const resolved = target ?? taskTalkTarget();
+    const task = currentTask(scenario?.tasks, taskDone);
+    const completed = completeTask(text, resolved?.id ?? null);
+    if (completed && task?.gateReply) {
+      setTaskNotice(`✓ 行动完成：${task.title}\n${gateReplyFor(task, text)}`);
+      if (taskNoticeTimer.current) clearTimeout(taskNoticeTimer.current);
+      taskNoticeTimer.current = setTimeout(() => setTaskNotice(null), 12000);
+      return;
+    }
+    return onPick(text, resolved);
+  };
+
+  const interactStoryProp = (propId: string): void => {
+    const prop = interiorFor(currentLocId)?.props?.find((item) => item.id === propId);
+    if (!prop) return;
+    setTaskNotice(prop.inspect ?? `你看了看${prop.name}。`);
+    setLastReveal(prop.inspect ?? null);
+    if (taskNoticeTimer.current) clearTimeout(taskNoticeTimer.current);
+    taskNoticeTimer.current = setTimeout(() => setTaskNotice(null), 8000);
+  };
 
   const scrollToBottom = () => {
     const el = logRef.current;
@@ -173,6 +265,17 @@ export default function ChatPanel({
     setTalking(null);
   }, [pos?.locId]);
 
+  // 闭架线开场发生在图书馆三楼：第一次落到图书馆时直接切馆内图。
+  // 只自动一次；玩家从馆内出口回校园后不会再被强制拉回去。
+  useEffect(() => {
+    if (autoEnteredStoryRef.current) return;
+    if (scenario?.id !== "closed_stacks") return;
+    if (currentLocId !== "loc_library") return;
+    if (inside || enteringInterior) return;
+    autoEnteredStoryRef.current = true;
+    setInside("loc_library");
+  }, [scenario?.id, currentLocId, inside, enteringInterior]);
+
   // 进室内：等 pos 真的落到该场景再切渲染，避免"人在路上就已经在馆里"
   useEffect(() => {
     if (!enteringInterior) return;
@@ -190,6 +293,14 @@ export default function ChatPanel({
   useEffect(() => {
     if (inside && pos?.locId && pos.locId !== inside) setInside(null);
   }, [inside, pos?.locId]);
+
+  // 临时切片：行动地点换了就先退出门内地图，避免人还站在旧室内、
+  // 任务却已经指向另一个地点（例如从图书馆切到食堂/校医院）。
+  useEffect(() => {
+    if (!inside) return;
+    const task = currentTask(scenario?.tasks, taskDone);
+    if (task?.doneAtLoc && task.doneAtLoc !== inside) setInside(null);
+  }, [inside, scenario?.tasks, taskDone]);
 
   // 「前往 TA 所在地」：travel 成功会推进 pos.locId，等它到位再选中目标 NPC
   useEffect(() => {
@@ -316,7 +427,7 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
       e.preventDefault();
       // 发给父组件后本帧内不再接第二发：setBusy(true) 的提交慢于本次事件
       busyRef.current = true;
-      const picked = onPick(
+      const picked = pickWithTask(
         candidates[index - 1].text,
         talking ? { id: talking.id, name: talkingName } : null,
       );
@@ -332,11 +443,11 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [candidates, state, overlayOpen, talking, talkingName, onPick]);
+  }, [candidates, state, overlayOpen, talking, talkingName, pickWithTask]);
 
   return (
     <div className="world-page">
-      <div className="world-shell">
+      <div className="world-shell" >
         {insideInterior ? (
           <InteriorMap
             key={insideInterior.image}
@@ -346,7 +457,13 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
             talkingTo={talking?.id ?? ""}
             busy={busy}
             onTalk={talkTo}
-            onExit={() => setInside(null)}
+            onExit={() => {
+              setInside(null);
+              setNearStoryProp(null);
+            }}
+            onNearProp={setNearStoryProp}
+            onInteractProp={interactStoryProp}
+            activeTaskId={currentTask(scenario?.tasks, taskDone)?.id ?? null}
           />
         ) : (
           <CampusMap
@@ -362,7 +479,7 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
           />
         )}
         <div className="world-hud-left">
-          <MiniMap roomId={roomId} locId={pos?.locId ?? ""} onOpen={onOpenMap} />
+          <MiniMap roomId={roomId} locId={currentLocId} onOpen={onOpenMap} />
           <div className="hud-place">
             {heroId && (
               <img
@@ -375,7 +492,7 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
               />
             )}
             <div>
-              <strong>{pos?.name ?? "—"}</strong>
+              <strong>{pos?.name ?? (currentLocId ? state?.entities[currentLocId]?.name : "—") ?? "—"}</strong>
               <span>{state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : "—"}</span>
             </div>
           </div>
@@ -402,21 +519,21 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
           ))}
         </div>
 
+        <TaskHud
+          tasks={scenario?.tasks ?? []}
+          done={taskDone}
+          open={taskOpen}
+          notice={taskNotice}
+          reveal={lastReveal}
+          onToggle={() => {
+            const next = !taskOpen;
+            setTaskOpen(next);
+            saveTaskOpen(next);
+          }}
+        />
+
         {lines.length === 0 && !typing && (
           <div className="world-hint">WASD 走动 · 走近 NPC 点他说话 · 底部也能直接输入行动</div>
-        )}
-
-        {/* 视觉小说式立绘：说话时从左侧滑入，站在对话框边上 */}
-        {talking && (
-          <div className="standee" key={talking.id}>
-            <img
-              src={`/portraits/${talking.id}.jpg`}
-              alt=""
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
-              }}
-            />
-          </div>
         )}
       </div>
 
@@ -424,15 +541,6 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
         <div className="dock-bar">
           {talking ? (
             <>
-              <span className="dock-face">
-                <img
-                  src={`/portraits/${talking.id}.jpg`}
-                  alt=""
-                  onError={(e) => {
-                    e.currentTarget.style.display = "none";
-                  }}
-                />
-              </span>
               <strong>{talkingName || talking.name}</strong>
               <span className="muted">正在对话</span>
               <button type="button" className="btn ghost" onClick={() => setTalking(null)}>
@@ -543,7 +651,7 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
           disabled={busy}
           ready={Boolean(state)}
           target={talking ? { id: talking.id, name: talkingName } : null}
-          onPick={onPick}
+          onPick={pickWithTask}
         />
 
         {/* v2 demo：说话类型选择 + @谁（点场景里的 NPC 即 talking）。老流程无 v2Modes 时不显示。
@@ -588,11 +696,31 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
             e.preventDefault();
             if (v2Active && onSendUtterance) {
               if (!v2Check.ok) return;
-              onSendUtterance(draft);
+              const actionText = draft.content ?? draft.action ?? "";
+              const task = currentTask(scenario?.tasks, taskDone);
+              const cue = actionCueFor(task, actionText, currentLocId, talking?.id, nearStoryProp);
+              const outgoing = cue && !draft.action ? { ...draft, action: cue } : draft;
+              const completed = completeTask(actionText, (talking ?? taskTalkTarget())?.id ?? null);
+              if (completed && task?.gateReply) {
+                setTaskNotice(`✓ 行动完成：${task.title}\n${gateReplyFor(task, actionText)}`);
+                if (taskNoticeTimer.current) clearTimeout(taskNoticeTimer.current);
+                taskNoticeTimer.current = setTimeout(() => setTaskNotice(null), 12000);
+                setAction("");
+                return;
+              }
+              onSendUtterance(outgoing);
               setAction("");
               return;
             }
-            onSend(talking ? { id: talking.id, name: talkingName } : null);
+            const task = currentTask(scenario?.tasks, taskDone);
+            const completed = completeTask(input, (talking ?? taskTalkTarget())?.id ?? null);
+            if (completed && task?.gateReply) {
+              setTaskNotice(`✓ 行动完成：${task.title}\n${gateReplyFor(task, input)}`);
+              if (taskNoticeTimer.current) clearTimeout(taskNoticeTimer.current);
+              taskNoticeTimer.current = setTimeout(() => setTaskNotice(null), 12000);
+              return;
+            }
+            onSend(talking ?? taskTalkTarget());
           }}
         >
           {/* 说话类型放在输入框左侧，只留下拉本身 */}

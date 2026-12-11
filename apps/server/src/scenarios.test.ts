@@ -29,17 +29,23 @@ describe("loadScenarios", () => {
     vi.restoreAllMocks();
   });
 
-  it("读取 content/scenarios/*.json：4 个开局 + 7 个 NPC 档案", async () => {
+  it("读取 content/scenarios/*.json：1 个开局 + 7 个 NPC 档案", async () => {
     const catalog = await loadScenarios(CONTENT_DIR);
-    expect(catalog.openings).toHaveLength(4);
+    expect(catalog.openings).toHaveLength(1);
     expect(catalog.npcs).toHaveLength(7);
 
-    expect(new Set(catalog.openings.map((s) => s.id)).size).toBe(4);
+    expect(new Set(catalog.openings.map((s) => s.id)).size).toBe(1);
     for (const s of catalog.openings) {
       expect(s.name.length).toBeGreaterThan(0);
       expect(s.role.length).toBeGreaterThan(0);
       expect(s.opening.length).toBeGreaterThan(0);
       expect(s.hint.length).toBeGreaterThan(0);
+      expect(s.tasks).toHaveLength(15);
+      expect(s.tasks?.[0]?.doneAtLoc).toBe("loc_library");
+      expect(s.tasks?.[0]?.doneOnTalk).toBe("npc_lin");
+      expect(s.tasks?.[0]?.gateGroups?.length).toBeGreaterThan(0);
+      expect(s.tasks?.[0]?.clue?.length).toBeGreaterThan(0);
+      expect(s.briefing?.identity).toContain("林晓");
     }
 
     // issue #139：每个建议项都带来源 kind，kind 枚举固定；两个误分级样例已被内容侧修正
@@ -53,8 +59,7 @@ describe("loadScenarios", () => {
     const kindsByText = new Map(
       catalog.openings.flatMap((s) => s.suggestions ?? []).map((sug) => [sug.text, sug.kind]),
     );
-    expect(kindsByText.get("问室友监控的事")).toBe("talk");
-    expect(kindsByText.get("去找校刊编辑部打听")).toBe("talk");
+    expect(kindsByText.get("看担架上的工作证")).toBe("action");
 
     // 档案 id 必须与房间里的 npc 实体 id 对齐（canon/world.json 的 npc ids）
     expect(catalog.npcs.map((n) => n.id).sort()).toEqual([

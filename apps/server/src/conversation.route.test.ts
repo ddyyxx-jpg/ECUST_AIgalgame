@@ -644,8 +644,8 @@ describe("dev/v2 群聊端点（issue #85/#89 契约对齐）", () => {
     expect(res.statusCode).toBe(200);
     // NPC 提示词里应看到真名（模型才知道在跟谁说话），不应看到外貌占位名
     const prompt = (llm.requests.at(-1)?.messages ?? []).map((m) => m.content).join("\n");
-    expect(prompt).toContain("严守一");
-    expect(prompt).not.toContain("拿着文件夹、站姿笔直的中年人");
+    expect(prompt).toContain("顾青");
+    expect(prompt).not.toContain("穿旧西装、手指上沾着墨的中年男人");
     await app.close();
   });
 
@@ -671,8 +671,8 @@ describe("dev/v2 群聊端点（issue #85/#89 契约对齐）", () => {
     });
     expect(res.statusCode).toBe(200);
     const prompt = (llm.requests.at(-1)?.messages ?? []).map((m) => m.content).join("\n");
-    expect(prompt).toContain("严守一");
-    expect(prompt).not.toContain("拿着文件夹、站姿笔直的中年人");
+    expect(prompt).toContain("顾青");
+    expect(prompt).not.toContain("穿旧西装、手指上沾着墨的中年男人");
     await app.close();
   });
 
@@ -800,6 +800,14 @@ describe("审阅 #144：投递行把玩家显示成「玩家」而不是「你�
         utterance: { mode: "addressed", target: plr, content: "只跟你说", action: "压低声音" },
       });
     });
+    // 这个用例验证"旁听 NPC"的提示词口径，不依赖当前内容把谁放在图书馆；
+    // 显式补一个在场 NPC，避免内容选角变化让测试失去前提。
+    const seeded = await deps.arbiter.apply(
+      roomId,
+      [{ op: "scene.set", args: { presentIds: [actorId, "npc_lin", "npc_ma"] } }],
+      { v: 1, id: "evt_extra_bystander", roomId, seq: 1, ts: 1, actorId: "system", type: "room.bootstrap", payload: {} },
+    );
+    expect(seeded.rejected).toEqual([]);
     plr = actorId;
     const first = await app.inject({
       method: "POST", url: `/api/v1/rooms/${roomId}/conversation`, headers: H,

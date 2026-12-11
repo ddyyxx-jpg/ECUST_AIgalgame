@@ -213,6 +213,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
 
   // 开局剧本 / NPC 公开档案是内容数据（content/scenarios/*.json）；缺文件 = 无预设，不影响启动
   const scenarios = await loadScenarios(path.join(contentDir, "scenarios"));
+  const profileById = new Map(scenarios.npcs.map((npc) => [npc.id, npc]));
 
   // 审核策略（分类/阈值/扣分/删档线）是内容，不是代码；缺文件就用引擎默认值
   const auditPolicy = resolveAuditPolicy(await readOptionalJson(path.join(contentDir, "registry", "policy.json")));
@@ -757,6 +758,25 @@ publicOrigin: cfg.publicOrigin,
               },
               reason: "开局：NPC 与玩家互不相识",
             },
+            // 身份底稿：只写进 NPC 自己的私忆，不进 /scenarios、不进图鉴。
+            // 不钉住这些事实，模型会把"古籍部老师"编成别的名字，剧情就对不上了。
+            ...(profileById.get(npc.id)?.memory
+              ? [
+                  {
+                    op: "memory.write" as const,
+                    args: {
+                      ownerId: npc.id,
+                      content: profileById.get(npc.id)!.memory!,
+                      tags: ["身份", "今晚"],
+                      salience: 5,
+                      visibility: "private" as const,
+                      about: [actorId],
+                      ...(typeof userId === "string" && userId ? { userId } : {}),
+                    },
+                    reason: "开局：身份与今晚的事实底稿",
+                  },
+                ]
+              : []),
           ],
           memCause,
         );
