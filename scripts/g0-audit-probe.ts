@@ -329,7 +329,8 @@ try {
         finding("notice-empty-render", `旁听投递渲染为空（bystander=${bystander}）`);
       } else if (!rendered.includes("这句话是对")) {
         finding("notice-missing", `旁听投递存在，但没有 addressed notice（bystander=${bystander}）：${rendered.slice(0, 80)}`);
-      } else if (rendered.includes("<player_input")) {
+      } else if (!rendered.includes(`<player_input speaker="玩家">${noticeUtterance.content}</player_input>`)
+        || /<player_input\b[^>]*>(?:(?!<\/player_input>)[\s\S])*这句话是对/.test(rendered)) {
         finding("system-notice-in-player-text", `旁听者看到的系统 notice 被包进 <player_input>：${rendered.slice(0, 120)}`);
       } else {
         ok("system-notice-in-player-text", "系统 notice 未混入 player_input");

@@ -5,10 +5,10 @@
  * + 本轮权威快照（step/地点/在场）+ 真实已提交的展示/证词记录。
  * 这里只做投影；不要在这里拼引擎协议，也不要把 secret 原文放进返回值。
  */
-import type { WorldState } from "../../../packages/shared/src/contract/types.ts";
+import type { MemoryRecord, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import { closedEvidence, closedKnowledgeById, closedProfiles, closedStacks, closedTasks } from "./closed-stacks-data.ts";
 import {
-  closedCompleted, closedProgress, closedStacksPlayer, deliveredTestimony, evidenceShownToNpc,
+  closedCompleted, closedStacksPlayer, deliveredTestimony, evidenceShownToNpc,
 } from "./closed-stacks.ts";
 
 export interface ClosedStoryLine {
@@ -27,8 +27,6 @@ export interface ClosedStoryView {
   unknown: ClosedStoryLine[];
   withheld: ClosedStoryLine[];
   witnessed: ClosedStoryLine[];
-  /** 旧档 seed 记忆的整行抑制词；只删旧拼接，不屏蔽独立记忆。 */
-  memorySuppress: string[];
 }
 
 const SOURCE: Record<string, string> = {
@@ -56,7 +54,8 @@ function conditionMet(state: Readonly<WorldState>, npcId: string, condition: Fac
   if (!condition) return true;
   const player = closedStacksPlayer(state);
   if (!player) return false;
-  const { index } = closedProgress(player);
+  // 结局的 step 不再是任务 ID，不能拿 findIndex 的 -1 当成第一步之前。
+  const index = closedCompleted(player);
   if (condition.beforeStep !== undefined && index >= stepIndexOf(condition.beforeStep)) return false;
   if (condition.stepAtLeast !== undefined && index < stepIndexOf(condition.stepAtLeast)) return false;
   if (condition.testimonyDelivered !== undefined) {
@@ -70,6 +69,20 @@ function conditionMet(state: Readonly<WorldState>, npcId: string, condition: Fac
 
 function line(text: string, source?: string): ClosedStoryLine {
   return source ? { text, source } : { text };
+}
+
+// e5d8127 旧开局是三段拼接。来源标签和完整固定尾段同时匹配才整条跳过。
+const seedTail = "\n今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。";
+
+export function includeClosedStacksMemory(state: Readonly<WorldState>, record: Readonly<MemoryRecord>): boolean {
+  const { ownerId, tags, content } = record;
+  if (!closedKnowledgeById.has(ownerId) || !closedStacksPlayer(state) || record.visibility !== "private") return true;
+  if (tags.includes("闭架") && tags.includes("认识") && tags.includes("同一所学校") && content.endsWith(seedTail)) return false;
+  if (!tags.includes("story") || !tags.includes("closed_stacks") || !tags.includes("核对")) return true;
+  // 旧核对记录没有稳定 ID，限定来源并比对完整证词尾段。
+  return !deliveredTestimony(state, ownerId).some(({ id, text }) =>
+    tags.includes(id) || (content.startsWith("对方向你出示了") && content.endsWith(`并核对了案情。你承认：${text}`)),
+  );
 }
 
 export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string): ClosedStoryView | undefined {
@@ -110,8 +123,12 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     ));
   }
   if (shown.length > 0) {
+    const delivered = new Set(testimony.map((entry) => entry.id));
+    const shownDetails = shown.map((entry) =>
+      entry.restates && delivered.has(entry.restates) ? entry.name : entry.text,
+    );
     known.push(line(
-      `对方已经向你出示过：${shown.map((entry) => entry.text).join("；")}`,
+      `对方已经向你出示过：${shownDetails.join("；")}`,
       "对方出示",
     ));
   }
@@ -151,7 +168,6 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     unknown,
     withheld,
     witnessed,
-    memorySuppress: knowledge.memorySuppress ?? [],
   };
 }
 

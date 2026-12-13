@@ -52,6 +52,7 @@
     },
     {
       "id": "ev_forensic",
+      "restates": "ts_bai_forensic",
       "name": "法医判断",
       "text": "法医：后脑从后上方一击，几秒内失去意识；她不可能自己锁门。",
       "from": { "kind": "testimony", "stepId": "t4" },
@@ -122,6 +123,7 @@
     },
     {
       "id": "ev_forensic_ledger",
+      "restates": "ts_bai_ledger",
       "name": "刑警核对账本",
       "text": "账本最后一笔是 10 月 20 日，之后没有交易；铁皮盒里的收据和现金对得上。",
       "from": { "kind": "testimony", "stepId": "t11" },
@@ -136,6 +138,7 @@
     },
     {
       "id": "ev_fingerprint",
+      "restates": "ts_bai_forensic_items",
       "name": "物证比对结果",
       "text": "书车夹层有黄铜屑，铜书压上有两个人的指纹；门钥匙在古籍部，钥匙机登记是同一个人的字。",
       "from": { "kind": "testimony", "stepId": "t12" },

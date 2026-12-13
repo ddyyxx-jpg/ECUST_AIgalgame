@@ -7,7 +7,7 @@
  * 明确的边界：
  * - 本文件不手动 new ConversationHostV2 / NpcAgent / SceneManager，也不覆盖 deps.conversation；
  *   这些装配错误应由本基线暴露，而不是被测试夹具掩盖。
- * - “重启后更早的对话是否保留”是独立审计项，本基线只验证会话恢复、证词和幂等，不在此处混判。
+ * - G1：同时验证重启后的逐收件者历史，以及别名定向发言的实际投递。
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -80,7 +80,7 @@ interface Fixture {
  * 真实 createApp + 真实路由。只 spy LlmSwitch.chat（模型端口）；不构造 host、
  * 不手抄 worldInfo、不手动 restoreSessions，因此装配/恢复断线会直接让本基线失败。
  */
-async function boot(dataDir: string, opts: { roomId?: string; actorId?: string } = {}): Promise<Fixture> {
+async function boot(dataDir: string, opts: { roomId?: string; actorId?: string; replyTo?: string } = {}): Promise<Fixture> {
   process.env.GALGAME_GOSSIP_SCAN_MS = "0";
   const deps = await createApp(testConfig(dataDir));
   const sw = (deps.settings as unknown as { sw: LlmSwitch }).sw;
@@ -89,7 +89,7 @@ async function boot(dataDir: string, opts: { roomId?: string; actorId?: string }
   const spy = vi.spyOn(sw, "chat").mockImplementation(async (req): Promise<LlmResult> => {
     const raw = JSON.stringify({
       kind: "speak",
-      utterance: { mode: "addressed", target: holder.actorId, content: "收到。" },
+      utterance: { mode: "addressed", target: opts.replyTo ?? holder.actorId, content: "收到。" },
     });
     calls.push({ req, prompt: req.messages.map((m) => `${m.role}:\n${m.content}`).join("\n\n") });
     return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
@@ -161,6 +161,68 @@ function promptFor(call: Call | undefined): string {
   expect(call, "missing model call").toBeTruthy();
   return call!.prompt;
 }
+
+function historyOf(prompt: string) {
+  const history = /【更早的对话】\n([\s\S]*?)\n【这一轮】/.exec(prompt);
+  expect(history).toBeTruthy();
+  return history![1]!;
+}
+
+it.each([undefined, "林晓", "林晓（图书馆学生助理）"])("G1 林静定向回复 %s 送达玩家且重放不重复调用", async (replyTo) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1-reply-"));
+  const f = await boot(dataDir, { replyTo });
+  try {
+    const body = {
+      actorId: f.actorId, clientTurnId: "g1-lin",
+      utterance: { mode: "addressed", target: "npc_closed_lin", content: "你听见我了吗？" },
+    };
+    for (let i = 0; i < 2; i++) {
+      const events = await talk(f, body);
+      const deliveries = events.filter((e) => e.type === "conversation.utterance")
+        .map((e) => e.data.delivery as Record<string, unknown>).filter((d) => d.speaker === "npc_closed_lin");
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]).toMatchObject({ to: f.actorId, target: f.actorId, mode: "addressed" });
+      expect(commitOf(events).turn).toBe(1);
+    }
+    expect(f.calls).toHaveLength(1);
+    expect(promptFor(f.calls[0])).toContain(f.actorId);
+  } finally {
+    await f.app.close();
+    f.restore();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+it("G1 无效目标：一次纠正后仍无效则不投递，outcomes 记 invalid_target，原文不外泄", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1-invalid-"));
+  const f = await boot(dataDir, { replyTo: "不存在的目标" });
+  try {
+    const events = await talk(f, {
+      actorId: f.actorId, clientTurnId: "g1-invalid",
+      utterance: { mode: "addressed", target: "npc_closed_lin", content: "你听见我了吗？" },
+    });
+    const committed = commitOf(events);
+    const outcomes = (committed.outcomes ?? []) as Array<Record<string, unknown>>;
+    expect(outcomes.length).toBeGreaterThan(0);
+    // 主动沉默是 silent 无 reason；无效目标必须可诊断为 invalid_target。
+    expect(outcomes.every((o) => o.kind === "silent" && o.reason === "invalid_target")).toBe(true);
+    // 无效目标不得产生任何 NPC 投递（玩家自己的台词回显除外），也不能把模型原文/目标串下发。
+    const npcDeliveries = events.filter((e) => e.type === "conversation.utterance")
+      .map((e) => e.data.delivery as Record<string, unknown>)
+      .filter((d) => d.speaker !== f.actorId);
+    expect(npcDeliveries).toHaveLength(0);
+    const wire = JSON.stringify(events);
+    expect(wire).not.toContain("不存在的目标");
+    expect(wire).not.toContain("收到。");
+    // 每位 NPC 至多两次模型调用：首轮 + 一次纠正。
+    expect(f.calls.length).toBeGreaterThan(0);
+    expect(f.calls.length % 2).toBe(0);
+  } finally {
+    await f.app.close();
+    f.restore();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
 
 describe("G0 基线①：工作证 → 林静对话 → 核对 → 兼容入口 → 重启", () => {
   it("使用生产装配；核对后上下文、同 ID 重放、重启后旧 ID 与同会话", async () => {
@@ -289,7 +351,8 @@ describe("G0 基线①：工作证 → 林静对话 → 核对 → 兼容入口 
       expect(c3.turn).toBe(3);
       const p3 = promptFor(afterCalls[0]);
       expect(p3).toContain("你已经正式说明：周文英今晚值班");
-      // 重启历史是否存在是独立审计项；这里只验证证词，不把两者混为一谈。
+      expect(historyOf(p3).match(/工作证上写着周文英/g)).toHaveLength(1);
+      expect(historyOf(p3).match(/你刚才说谁值班/g)).toHaveLength(1);
       expect(p3).not.toContain("法医说后脑被从后上方一击");
     } finally {
       if (f) {
@@ -417,7 +480,11 @@ describe("G0 基线②：t3 食堂同场、私语/公开投递、陈默核对与
       expect(restartedCalls).toHaveLength(2);
       expect(commitOf(restarted).sessionId).toBe(sessionId);
       expect(promptFor(restartedCalls.find((c) => c.req.actorId === "npc_closed_ma"))).toContain("我借你的卡进了侧门");
-      // 重启历史是否存在在探针里单独诊断；这里只验证证词与会话复用。
+      const maHistory = historyOf(promptFor(restartedCalls.find((c) => c.req.actorId === "npc_closed_ma")));
+      const jinHistory = historyOf(promptFor(restartedCalls.find((c) => c.req.actorId === "npc_closed_jin")));
+      expect(maHistory.split(whisperText)).toHaveLength(2);
+      expect(jinHistory).not.toContain(whisperText);
+      for (const history of [maHistory, jinHistory]) expect(history.split(publicText)).toHaveLength(2);
     } finally {
       timeSpy.mockRestore();
       if (f) {

@@ -57,9 +57,23 @@ interface Round {
 const recentBySession = new WeakMap<ConversationSessionV2, Round[]>();
 
 export function rememberRecent(s: ConversationSessionV2, turn: number, fresh: readonly Delivery[]): void {
-  if (!fresh.length) return;
-  const rounds = [...(recentBySession.get(s) ?? []), { turn, deliveries: [...fresh] }];
-  recentBySession.set(s, rounds.slice(-MAX_RECENT_ROUNDS));
+  if (!fresh.length || turn > s.turn) return;
+  const rounds = recentBySession.get(s) ?? [];
+  if (rounds.some((r) => r.turn === turn)) return;
+  // 每个接收者各自保留最近 K 个有投递的回合，私信不能挤掉其他人的历史。
+  const counts = new Map<ActorId, number>();
+  const kept: Round[] = [];
+  for (const round of [...rounds, { turn, deliveries: fresh }].sort((a, b) => b.turn - a.turn)) {
+    const deliveries = round.deliveries.filter((d) => (counts.get(d.to) ?? 0) < MAX_RECENT_ROUNDS);
+    if (!deliveries.length) continue;
+    for (const id of new Set(deliveries.map((d) => d.to))) counts.set(id, (counts.get(id) ?? 0) + 1);
+    kept.unshift({ turn: round.turn, deliveries });
+  }
+  recentBySession.set(s, kept);
+}
+
+export function snapshotRecent(s: ConversationSessionV2): Round[] {
+  return structuredClone(recentBySession.get(s) ?? []);
 }
 
 export function __resetRecentForTest(s: ConversationSessionV2): void {
@@ -208,13 +222,13 @@ function playerMemory(ctx: StepCtx, utterance?: Utterance): void {
 }
 
 /** 更早对话：按接收者过滤 + 丢最旧行到字符上限（#131） */
-function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
+function historyFor(ctx: StepCtx, npcId: ActorId, aliases?: Readonly<Record<string, string>>): HistoryLine[] {
   const rounds = recentBySession.get(ctx.s) ?? [];
   const lines: HistoryLine[] = [];
   for (const r of rounds) {
     for (const d of r.deliveries) {
       if (d.to !== npcId) continue;
-      lines.push({ turn: r.turn, text: formatDeliveryFor(npcId, ctx.actors, d) });
+      lines.push({ turn: r.turn, text: formatDeliveryFor(npcId, ctx.actors, d, aliases, ctx.deps.modes.get(d.mode)) });
     }
   }
   let total = 0;
@@ -278,7 +292,7 @@ export function ownSpeechLines(rounds: readonly Round[], npcId: ActorId): string
   const out: string[] = [];
   for (const r of rounds) {
     for (const d of r.deliveries) {
-      if (d.speaker !== npcId) continue;
+      if (d.speaker !== npcId || d.to !== npcId) continue;
       // 与 memoryProposals 同一拼法（content + " (action)"）+ 同一 500 字截断，
       // 否则 >500 字符时召回行被截成前缀、自己这行是全文，去重失效、同一句占两行（#146）
       const text = fitMemoryContent(`${d.content ?? ""}${d.action ? ` (${d.action})` : ""}`.trim());
@@ -335,7 +349,7 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       nowTurn: turnNow(state),
       ...(loc.locName ? { tags: [loc.locName] } : {}),
       about: [ctx.playerId, utterance?.speaker].filter((x): x is ActorId => typeof x === "string" && x !== ""),
-    });
+    }, deps.includeMemory?.bind(undefined, state));
     const memoryText = mergeMemoryText(
       ownSpeechLines(recentBySession.get(s) ?? [], npcId),
       memoryLinesFor(own, loc.locName),
@@ -346,7 +360,6 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       turnKey: s.turn,
       state,
       deliveries: hits,
-      history: historyFor(ctx, npcId),
       sceneText: deps.scene.render(s.id),
       memoryText,
       streak: s.npcSpeechStreak,
@@ -355,7 +368,7 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       listening,
       present: ctx.actors,
       loc,
-    });
+    }, (aliases) => historyFor(ctx, npcId, aliases));
     return { npcId, ...r };
   }));
 }
@@ -399,7 +412,7 @@ async function auditStep(ctx: StepCtx, decisions: NpcResult[], utterance?: Utter
 
 /** reason 只取受控枚举：模型自由文本可能含私密台词（审阅 P2） */
 const OUTCOME_REASONS = new Set([
-  "llm_unavailable", "truncated", "format", "empty", "bad_utterance", "bad_mental",
+  "llm_unavailable", "truncated", "format", "empty", "bad_utterance", "bad_mental", "invalid_target",
   "phase_or_cap", "no_speech", "E_LLM_FORMAT", "E_LLM_TRUNCATED", "audit_blocked", "audit_unavailable",
   "call-cap", "min-interval", "hour-cap", "listening",
 ]);

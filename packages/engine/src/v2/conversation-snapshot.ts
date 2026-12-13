@@ -41,6 +41,35 @@ const sceneMemorySchema = z.object({
   createdAt: z.number(),
 });
 
+const deliverySchema = z.object({
+  to: z.string(), speaker: z.string(), utteranceId: z.string(), mode: z.string(),
+  channels: z.array(z.enum(["content", "action", "notice"])),
+  target: z.string().optional(),
+  content: z.string().optional(), action: z.string().optional(), notice: z.string().optional(),
+});
+
+const recentRoundSchema = z.object({
+  turn: z.number().int().positive(),
+  deliveries: z.array(deliverySchema),
+});
+
+// 旧快照没有 recent。只从同房间、同会话、已提交的缓存提取逐收件者投递。
+const legacyCommit = z.object({
+  type: z.literal("conversation.committed"), sessionId: z.string(), turn: z.number().int().positive(),
+  state: z.object({ room: z.object({ id: z.string() }) }),
+});
+const legacyDelivery = z.object({ type: z.literal("conversation.utterance"), delivery: deliverySchema });
+
+export function readCommittedRound(events: unknown[], roomId: string, sessionId: string) {
+  const commit = legacyCommit.safeParse(events.at(-1));
+  if (!commit.success || commit.data.sessionId !== sessionId || commit.data.state.room.id !== roomId) return;
+  const deliveries = events.flatMap((e) => {
+    const parsed = legacyDelivery.safeParse(e);
+    return parsed.success ? [parsed.data.delivery] : [];
+  });
+  return { turn: commit.data.turn, deliveries };
+}
+
 /** 完整会话形状；zod 在文件边界解析一次，之后是强类型（AGENTS.md §6） */
 const sessionSchema = z.object({
   id: z.string(),
@@ -60,6 +89,7 @@ const sessionSchema = z.object({
   listenSince: z.number().optional(),
   lastLocId: z.string().optional(),
   visibility: z.enum(["private", "scene", "public"]),
+  recent: z.array(recentRoundSchema).optional(),
 });
 
 /**
@@ -127,10 +157,28 @@ export async function loadSnapshot(filePath: string): Promise<LoadSnapshotResult
 /**
  * 原子落盘（tmp + rename）：写一半崩了也不会留下半份快照。
  * #106：tmp 名带 pid + 随机后缀，避免同一房间并发保存（或崩溃残留的 .tmp）互相覆盖。
+ * Windows 上目标文件可能被杀软/索引器短暂持有，rename 会偶发 EPERM/EACCES/EBUSY；
+ * 快照只是恢复投影，写失败只记日志、不影响已提交回合，所以对这三种瞬态错误做有界重试，
+ * 超过次数仍抛出（真实写失败不伪装成功）。
  */
+const REPLACE_RETRY = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+async function replaceFile(temporary: string, filePath: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(temporary, filePath);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (!REPLACE_RETRY.has(code) || attempt >= 4) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5 * (attempt + 1)));
+    }
+  }
+}
+
 export async function saveSnapshot(filePath: string, snapshot: ConversationSnapshot): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
   await writeFile(tmp, JSON.stringify(snapshot), "utf8");
-  await rename(tmp, filePath);
+  await replaceFile(tmp, filePath);
 }

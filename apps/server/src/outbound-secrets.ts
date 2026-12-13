@@ -47,6 +47,7 @@ function visibleMemory(env: Envelope, viewer: string | undefined): boolean {
 
 /** 单条事件裁剪：plot 事件剥 GM 字段，私忆按 owner 过滤；其余事件原样返回 */
 export function projectEventForPlayer(env: Envelope, viewer?: string): Envelope | undefined {
+  if (env.type === "decision.recorded") return undefined;
   // attr.changed 的 payload 带 key/to；sim_lease 是内部租约（下一步目标/剩余 tick），
   // 不能靠 /state 剥了就算完——历史事件和 map.tick 的 events 都走这里。
   if (env.type === "attr.changed") {

@@ -40,3 +40,6 @@
 - `buildNpcPrompt` 在剧情段增加【你眼前的场景】；有剧情视图时不再叠加玩家视角 `sceneText`；当前地点用角色本人位置；在场者用角色自己的称呼且不显示底层 ActorId；旧 seed 的固定地点行按数据抑制。
 - `content/story/closed-stacks/knowledge.json` 改为七名 NPC 的事实/来源/stance/activeWhen/discloseWhen/称呼/本人场景；`closed-stacks-knowledge.ts` 只做投影，不再按 step 回填 require。
 - 提示词前缀变化，`CONVERSATION_PROMPT_VERSION` `2026-12-11.2` → `2026-12-13.1`。
+
+## 2026-12-13.2
+V2 对话明确角色可选 ID，分离原话与通知，按收件人恢复上下文，校正剧情事实与证词来源。

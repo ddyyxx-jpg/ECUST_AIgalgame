@@ -1,6 +1,7 @@
 {
   "schemaVersion": 2,
   "events": [
+    { "type": "decision.recorded", "when": "服务端判定结果与提案原子提交", "broadcast": false },
     {
       "type": "msg.sent",
       "when": "msg.send 经 Arbiter 校验通过后",

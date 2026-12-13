@@ -19,9 +19,6 @@
         "text": "一楼流通台的灯亮着，借还书台前没有别人；楼上闭架库方向拉起警戒线，你在一楼看不见里面的情况。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "lin_share_closed",
@@ -51,6 +48,12 @@
         "id": "lin_unknown_killer",
         "text": "周文英是谁杀的，你没有看见。",
         "source": "self",
+        "stance": "unknown"
+      },
+      {
+        "id": "lin_key_boundary",
+        "text": "只按已交付证词说钥匙去向，具体保管方式、领取人和交接时间你没有核实，不能补写。",
+        "source": "system",
         "stance": "unknown"
       },
       {
@@ -96,9 +99,6 @@
         "text": "古籍部办公室，日光灯管有一根在响；1985 年的捐赠名册锁在这层办公室。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "yan_share_donation",
@@ -108,9 +108,9 @@
       },
       {
         "id": "yan_share_key",
-        "text": "古籍部的备用钥匙平时放在办公室抽屉里。",
-        "source": "record",
-        "stance": "shareable"
+        "text": "部门钥匙的具体保管方式和领取经过，以已核对的记录为准，不能补写。",
+        "source": "system",
+        "stance": "unknown"
       },
       {
         "id": "yan_witness_dinner",
@@ -126,7 +126,7 @@
       },
       {
         "id": "yan_unknown_lock",
-        "text": "闭架库门锁为什么从里面锁上，你给不出解释。",
+        "text": "闭架库的门是否从里面锁上，你不能确认。",
         "source": "self",
         "stance": "unknown",
         "activeWhen": {
@@ -177,9 +177,6 @@
         "text": "一食堂小卖部，晚饭后的油烟味还没散；旧书按斤收，账本压在柜台下面。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "ma_share_work",
@@ -248,9 +245,6 @@
         "text": "第一教学楼古籍部办公室外，日光灯管有一根在响；你约了人谈 1985 年的名册。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "zhou_share_donation",
@@ -323,9 +317,6 @@
         "text": "一食堂小卖部，油锅刚停；旧书堆在柜台后面，账本压在柜台下面。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "jin_share_oldbooks",
@@ -377,7 +368,7 @@
   {
     "npcId": "npc_closed_bai",
     "identity": "老许，刑警，负责闭架库命案。你只认证据，不急着抓人。",
-    "relationship": "林晓是图书馆学生助理，你允许她看证物袋里的书柜钥匙。",
+    "relationship": "林晓是图书馆学生助理，你允许她看证物袋里的钥匙。",
     "addresses": {
       "player": "林晓（图书馆学生助理）",
       "npc_closed_lin": "林静",
@@ -394,17 +385,14 @@
         "text": "校医院走廊，消毒水味很重；你在核对案卷和物证，需要时会调阅报告。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
-        "id": "bai_share_forensic",
-        "text": "法医说周文英后脑被从后上方一击，几秒内失去意识。",
-        "source": "record",
+        "id": "bai_pending_forensic",
+        "text": "法医结论尚未正式核对，不推断伤情、死因或死者能否自行锁门。",
+        "source": "system",
         "stance": "withheld",
-        "discloseWhen": {
-          "stepAtLeast": "t5"
+        "activeWhen": {
+          "beforeStep": "t5"
         }
       },
       {
@@ -414,8 +402,8 @@
         "stance": "shareable"
       },
       {
-        "id": "bai_witness_pried",
-        "text": "你到现场时门是撬开的，周文英躺在门内第一排书架旁。",
+        "id": "bai_witness_scene",
+        "text": "你到现场时周文英躺在门内第一排书架旁。",
         "source": "witness",
         "stance": "witnessed"
       },
@@ -429,7 +417,10 @@
         "id": "bai_unknown_killer",
         "text": "凶手是谁、凶器在哪里，还要等物证比对。",
         "source": "self",
-        "stance": "unknown"
+        "stance": "unknown",
+        "activeWhen": {
+          "beforeStep": "t13"
+        }
       },
       {
         "id": "bai_withheld_procedure",
@@ -463,9 +454,6 @@
         "text": "操场侧门，路灯坏了一盏；18:00 到 18:10 的监控是空的。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "lu_share_patrol",

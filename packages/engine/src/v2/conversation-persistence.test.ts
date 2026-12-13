@@ -86,6 +86,44 @@ const speak = (id: string, content: string): string => JSON.stringify({ kind: "s
 const think = (text: string): string => JSON.stringify({ kind: "think", mental: { thought: text, salience: 4 } });
 
 describe("issue #90：会话快照跨重启恢复", () => {
+  it("旧快照只从同会话的已提交投递还原历史，失效历史不能从失败批次或重复导入复活", async () => {
+    const store = new EventSourcedStore({ worldId: "w1", locId: GATE });
+    seed(store);
+    const { host } = await makeHost(store, [], { t: 1000 });
+    const session = await host.open({ roomId: ROOM, participants: [PLR, LIN, MA] });
+    await collect(host.run(session.id, { clientTurnId: "private-first",
+      utterance: { id: "utt_p1", speaker: PLR, mode: "whisper", target: LIN, action: "小声", content: "第一条" } }));
+    const snapshot = host.exportSessions(ROOM);
+    const recent = snapshot.sessions[0]!.recent!;
+    expect(recent).toHaveLength(1);
+    delete snapshot.sessions[0]!.recent;
+    const { host: restored } = await makeHost(store, [], { t: 2000 });
+    restored.restoreSessions(snapshot, ROOM);
+    restored.restoreSessions(snapshot, ROOM);
+    expect(restored.exportSessions(ROOM).sessions[0]!.recent).toEqual(recent);
+    const { host: missing } = await makeHost(store, [], { t: 2000 });
+    // 保留真实投递、移除提交标记，不能作为成功对话进上下文。
+    snapshot.seen![0]!.events.pop();
+    missing.restoreSessions(snapshot, ROOM);
+    expect(missing.exportSessions(ROOM).sessions[0]!.recent).toEqual([]);
+  });
+
+  it("收件人各自保留六轮，上轮私信不会挤走旁人唯一可见的一次投递", async () => {
+    const store = new EventSourcedStore({ worldId: "w1", locId: GATE });
+    seed(store);
+    const { host } = await makeHost(store, Array(16).fill('{"kind":"silent"}'), { t: 1000 });
+    const session = await host.open({ roomId: ROOM, participants: [PLR, LIN, MA] });
+    for (let i = 0; i < 8; i++) {
+      const out = await collect(host.run(session.id, { clientTurnId: `round-${i}`,
+        utterance: { id: `utt_${i}`, speaker: PLR, mode: "dm", target: i ? LIN : MA, content: `私信${i}` } }));
+      expect(out.at(-1)?.type).toBe("conversation.committed");
+    }
+    const deliveries = host.exportSessions(ROOM).sessions[0]!.recent!.flatMap((r) => r.deliveries);
+    const texts = (id: string) => deliveries.filter((d) => d.to === id).map((d) => d.content);
+    expect(texts(MA)).toEqual(["私信0"]);
+    expect(texts(LIN)).toEqual(["私信2", "私信3", "私信4", "私信5", "私信6", "私信7"]);
+  });
+
   it("phase/turn/queue/sceneMemory 全字段往返；重启后同房间续聊且 seq 连续", async () => {
     const store1 = new EventSourcedStore({ worldId: "w1", locId: GATE });
     seed(store1);

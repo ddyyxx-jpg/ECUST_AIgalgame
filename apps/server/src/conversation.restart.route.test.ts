@@ -73,17 +73,22 @@ describe("PR #123 P0-C：恢复的会话在路由层被复用（真实 HTTP）",
     expect(first.statusCode).toBe(200);
     const c1 = committed(first.body);
     expect(sse(first.body).some((e) => e.type === "conversation.opened")).toBe(true);
+    // 玩家轮之后还有一次自动续聊（即便全部沉默，host 也已经提交该轮）。
+    const finalTurn = deps1.conversation!.host.getByRoom(roomId)!.turn;
+    expect(finalTurn).toBe(c1.turn + 1);
+    await app1.close();
 
     // 模拟进程重启：同 dataDir、新 host、新 route-local sessions Map
     const { app: app2, deps: deps2 } = await boot(cfg);
     expect(deps2.conversation?.host.getByRoom(roomId)?.id).toBe(c1.sessionId);
+    expect(deps2.conversation?.host.getByRoom(roomId)?.turn).toBe(finalTurn);
 
     const second = await app2.inject({ method: "POST", url, headers: H, payload: payload(actorId, "restart-c2", "重启后继续") });
     expect(second.statusCode).toBe(200);
     expect(sse(second.body).some((e) => e.type === "conversation.opened")).toBe(false); // 没有新开 conv_2
     const c2 = committed(second.body);
     expect(c2.sessionId).toBe(c1.sessionId); // 复用恢复的 conv_1
-    expect(c2.turn).toBe(c1.turn + 1); // 在原会话上推进回合
+    expect(c2.turn).toBe(finalTurn + 1);
 
     // 并发两请求（串行锁内第二次仍应复用同一会话，且各自 turn 连续）
     const [p1, p2] = await Promise.all([
@@ -96,7 +101,6 @@ describe("PR #123 P0-C：恢复的会话在路由层被复用（真实 HTTP）",
     expect(sse(p2.body).some((e) => e.type === "conversation.opened")).toBe(false);
     expect([committed(p1.body).sessionId, committed(p2.body).sessionId]).toEqual([c1.sessionId, c1.sessionId]);
 
-    await app1.close();
     await app2.close();
   });
 });

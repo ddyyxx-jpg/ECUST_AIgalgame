@@ -75,7 +75,7 @@ import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
 import { closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
-import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
+import { closedStacksKnowledge, includeClosedStacksMemory } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, type JevQuestions } from "./jev-client.ts";
 import { roomCapabilities } from "./room-capabilities.ts";
 import type { StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
@@ -562,6 +562,7 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     registry,
     memory,
     modes: conversationModes,
+    includeMemory: includeClosedStacksMemory,
     policy: conversationPolicy,
     scene: new SceneManager(conversationScene, now),
     npc: new NpcAgent({

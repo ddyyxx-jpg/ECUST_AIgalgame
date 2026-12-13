@@ -91,7 +91,7 @@ export interface ChatPanelProps {
   /** v2 会话：让在场 NPC 自己聊一轮（玩家不说话）；不提供则不显示按钮 */
   onAutoRound?: () => void;
   /** v2 会话：提交一条完整 utterance（mode/target/content/action），与 onSend 二选一 */
-  onSendUtterance?: (draft: UtteranceDraft) => void;
+  onSendUtterance?: (draft: UtteranceDraft) => Promise<string | undefined> | undefined;
   /** v2 回合的乐观玩家行：等引擎把自己的 delivery 投回来就清掉（避免点了发送没反应） */
   pendingLines?: { kind: LineKind; text: string }[];
   /** 行动点已归零：显示「推进时段」入口，避免玩家卡在“行动点不足”里找不到出口 */
@@ -930,7 +930,9 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                 return;
               }
               setSpeakErr(null);
-              onSendUtterance(draft);
+              void onSendUtterance(draft)?.then((id) => {
+                if (id && isInvestigation) void investigation.followUp(draft, id);
+              });
               setAction("");
               return;
             }
@@ -973,7 +975,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                   ? "把要核对的事实说全：时间、地点、证据、对方的说法…"
                   : isInvestigation
                   ? talking
-                    ? `对${talkingName}说话，或点“核对证据”提交结论…`
+                    ? `对${talkingName}说话，证据齐全时定向发言可自动核对…`
                     : "输入你要调查或告诉对方的事实；核对结论请点“核对证据”…"
                   : v2Active
                   ? talking
@@ -991,7 +993,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               type="button"
               className={`btn verify-toggle${verifyActive ? " active" : ""}`}
               aria-pressed={verifyActive}
-              title="显式提交证据核对；普通聊天不会触发判定"
+              title="手动核对证据。证据齐全时，对当前调查对象的定向发言也会自动核对。"
               onClick={() => setVerifyMode((value) => !value)}
               disabled={dockBusy || !investigation.view?.current}
             >

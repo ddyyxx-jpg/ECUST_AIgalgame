@@ -55,6 +55,8 @@ const EvidenceSource = z.discriminatedUnion("kind", [
 ]);
 const Evidence = z.object({
   id: text, name: text, text, from: EvidenceSource, showTo: notes.optional(),
+  // 只有对本人原证词的复述可用证据名代替。相同步骤的其他新线索仍渲染全文。
+  restates: text.optional(),
 });
 const Ending = z.object({
   id: z.enum(["police", "principal", "broker", "keep"]),
@@ -88,7 +90,6 @@ const Knowledge = z.object({
   addresses: z.record(text),
   scenes: z.record(SceneView),
   facts: z.array(KnowledgeFact).min(1),
-  memorySuppress: notes.default([]),
   secret: notes,
 });
 
@@ -125,10 +126,12 @@ const stepIndex = new Map(closedTasks.map((task, index) => [task.id, index]));
 const testimonies = closedTasks.flatMap((task) => (task.testimony ? [task.testimony] : []));
 ids(testimonies);
 
-const badEvidence = closedCase.evidence.some(({ id, name, text: body, from, showTo }) =>
+const badEvidence = closedCase.evidence.some(({ id, name, text: body, from, showTo, restates }) =>
   !id.startsWith("ev_") || !name || !body ||
   (from.kind === "prop" && !props.has(from.propId)) ||
   (from.kind === "testimony" && !stepIndex.has(from.stepId)) ||
+  (restates !== undefined && (from.kind !== "testimony" ||
+    closedTasks.find((task) => task.id === from.stepId)?.testimony?.id !== restates)) ||
   (showTo ?? []).some((npcId) => !npcs.has(npcId)),
 );
 const badTasks = closedTasks.some((task, index) =>

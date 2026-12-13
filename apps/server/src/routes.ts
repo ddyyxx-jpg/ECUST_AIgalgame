@@ -42,6 +42,12 @@ import {
   EndingBody, InspectBody, VerifyBody, closedInvestigation, endingClosedStacks,
   hasClosedStacks, inspectClosedStacks,
 } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { createHash } from "node:crypto";
+
+const VerifyReceipt = z.object({
+  operation: z.literal("verify"), request: z.string(), digest: z.string(),
+  accepted: z.boolean(), facts: z.array(z.string()),
+});
 import { verifyClosedStacks, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
@@ -302,6 +308,9 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
   // 所有 admin-token 入口共用同一份失败计数：routes 守卫、room-guard、admin 端点都从这里取
   const adminGate = deps.adminGate ?? new AdminTokenGate(deps.adminToken ?? "");
   deps.adminGate = adminGate;
+  // D1：核对请求的在途判定共享表（本 app 实例内）。房间锁只串行化写入，
+  // 同一玩家同一请求 ID 的并发请求应共用这一次判定，而不是让第二个收到 E_TURN_BUSY。
+  const decisionsInFlight = new Map<string, { digest: string; outcome: Promise<{ status: number; body: unknown }> }>();
   // 同一请求的多个 hook/守卫会重复问令牌：缓存结果，避免一次坏令牌被计成多次失败
   const verdictCache = new WeakMap<FastifyRequest, ReturnType<AdminTokenGate["check"]>>();
   const adminVerdict = (req: FastifyRequest) => {
@@ -770,6 +779,16 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       let sessionId = "";
       let opened: ConversationEvent | undefined;
       const out: ConversationEvent[] = [];
+      // 快照随会话提交保存，不能依赖是否需要额度结算（访客、自动续聊也产生历史）。
+      const saveCommittedSession = async () => {
+        const dataDir = deps.conversation?.dataDir;
+        if (!dataDir) return;
+        try {
+          await saveSnapshot(sessionSnapshotPath(dataDir, roomId), host.exportSessions(roomId));
+        } catch (e) {
+          console.warn(`[conversation] 保存房间 ${roomId} 会话快照失败（不影响已提交回合）：`, e instanceof Error ? e.message : e);
+        }
+      };
       let caught: unknown;
       // 房间锁内：额度预留 → openOrReuse → host.run → 结算，全在同一把锁上。
       // 拒绝（额度不足/账本写失败）必须在 SSE 头之前返回，故先把锁内阶段的结果带出来。
@@ -797,23 +816,13 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             })) out.push(ev);
             // #104：结算与事件流同源——只有真的 committed 才记 committed；
             // conversation.error（含插话/拒绝）按 failed；无 committed 也无 error 的提前结束按 unconfirmed。
+            const commitEv = out.find((e) => e.type === "conversation.committed");
             if (charged && turnScope && ledger) {
-              const commitEv = out.find((e) => e.type === "conversation.committed");
               const errored = out.some((e) => e.type === "conversation.error");
               if (commitEv && commitEv.type === "conversation.committed") {
                 // conversation.* 不写 EventLog（无 Envelope seq），用回合号作为 committedSeq 供重放识别；
                 // 重放时 reserve 见到 committedSeq 即放行到 host 幂等缓存，不重复计费。
                 ledger.transition(turnScope, "committed", { committedSeq: commitEv.turn });
-                // #90：回合已提交后把会话快照原子落盘（独立文件，不进 EventLog）。
-                // 快照只是恢复投影，写失败只记日志，不影响已提交的世界真源。
-                const dataDir = deps.conversation?.dataDir;
-                if (dataDir) {
-                  try {
-                    await saveSnapshot(sessionSnapshotPath(dataDir, roomId), host.exportSessions(roomId));
-                  } catch (e) {
-                    console.warn(`[conversation] 保存房间 ${roomId} 会话快照失败（不影响已提交回合）：`, e instanceof Error ? e.message : e);
-                  }
-                }
               } else if (errored) ledger.transition(turnScope, "failed");
               else if (body.auto && out.some((e) => e.type === "conversation.notice")) {
                 // 只限 auto 超上限：既没调模型也没写世界，不能按 unconfirmed 占额度。
@@ -821,6 +830,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
                 ledger.transition(turnScope, "failed");
               } else ledger.transition(turnScope, "unconfirmed");
             }
+            if (commitEv && (charged || !ledger)) await saveCommittedSession();
           } catch (e) {
             // #104：异常路径按失败回收额度（未 committed），与 v1 /turns 的 catch 同口径；重放命中不结算
             if (charged && turnScope && ledger) ledger.transition(turnScope, "failed");
@@ -927,9 +937,10 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
                   for await (const ev of host.run(sessionId, { clientTurnId: `${body.clientTurnId}#auto${i}`, auto: true })) {
                     batch.push(ev);
                   }
+                  const autoCommitted = batch.find((e) => e.type === "conversation.committed");
+                  if (autoCommitted) await saveCommittedSession();
                   // 本批连一句都没说（全 silent）就停，不空转烧模型
                   if (!batch.some((e) => e.type === "conversation.utterance")) break;
-                  const autoCommitted = batch.find((e) => e.type === "conversation.committed");
                   if (autoCommitted?.type === "conversation.committed") finalState = autoCommitted.state;
                   const autoPlaceholders = unknownPlaceholders(finalState, deps.appearance);
                   const visibleAuto = projectConversationEvents(batch, actorId, members, deps.registry).map((ev) =>
@@ -1117,68 +1128,109 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (!access || actionsPaused(reply)) return reply;
     const arbiter = deps.arbiter;
     if (!arbiter) return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
+    // 内层函数跨 await 使用这些值，先收窄成 const；TS 不会把外层的类型收窄带进闭包。
+    const userId = access.userId;
+    const verifyBody = parsed.data;
+    const arbiterRef = arbiter;
+    const hash = (fields: unknown[]) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+    const digest = hash([verifyBody.step, verifyBody.target ?? null, verifyBody.text]);
     return safe(reply, async () => {
-      const leave = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
-      if (!leave) return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: "房间正在处理另一个行动。" });
+      // 同一玩家+请求 ID 的并发请求共用一次判定：第二个请求不重复调外部服务，也不暴露成房间忙。
+      const key = `${roomId}\u0000${userId}\u0000${verifyBody.clientTurnId}`;
+      const inflight = decisionsInFlight.get(key);
+      if (inflight) {
+        if (inflight.digest !== digest) {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "核对内容已变化，请使用新的请求 ID。" });
+        }
+        const shared = await inflight.outcome;
+        return reply.code(shared.status).send(shared.body);
+      }
+      const entry = { digest, outcome: runVerifyDecision() };
+      entry.outcome.catch(() => {});
+      decisionsInFlight.set(key, entry);
       try {
-        const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
-        const expectedSeq = await store.load?.(roomId);
-        const state = await store.snapshot(roomId);
-        const player = state.entities[playerOf(state, access.userId) ?? ""];
-        if (!hasClosedStacks(player)) {
-          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
-        }
-        const causeId = `verify_${roomId}_${parsed.data.clientTurnId}`;
-        const replay = (await store.events(roomId, 0)).some((event) => event.causedBy === causeId);
-        if (replay) {
-          return maskNamesDeep({
-            ok: true, accepted: true, replay: true,
-            investigation: closedInvestigation(player, state),
-            facts: ["这次核对已经提交过，进度以存档为准。"],
-          }, unknownPlaceholders(state, deps.appearance));
-        }
-        if (!deps.storyJudge) {
-          return reply.code(503).send({
-            ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
-            message: "核对服务未配置，暂时无法判定；可以继续聊天。",
-          });
-        }
-        const out = await verifyClosedStacks(state, player, parsed.data, { judge: deps.storyJudge });
-        if (!out.ok) {
-          const status = out.code === "E_JEV_TIMEOUT" ? 504 : out.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
-          return reply.code(status).send({
-            ok: false, code: out.code, retryable: out.retryable === true, message: out.message,
-          });
-        }
-        if (!out.accepted) {
-          return maskNamesDeep({
-            ok: true, accepted: false, investigation: closedInvestigation(player, state), facts: out.facts ?? [],
-          }, unknownPlaceholders(state, deps.appearance));
-        }
-        if (out.proposals?.length) {
-          const seq = expectedSeq ?? 0;
-          const result = await arbiter.apply(roomId, out.proposals, {
-            v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
-            type: "tick", payload: { step: parsed.data.step, clientTurnId: parsed.data.clientTurnId },
-          }, expectedSeq === undefined ? {} : { expectedSeq });
-          if (!result.ok) {
-            const code = result.error?.code ?? "E_PRECONDITION";
-            return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
-              ok: false, code, retryable: code !== "E_PRECONDITION",
-              message: "核对结果写入失败，进度未推进；请刷新后重试。",
-            });
-          }
-          // 与 conversation.step 的提交路径一致：只有真正 applied 的事件才进入 live memory。
-          for (const ev of result.events) deps.memory.ingest?.(ev);
-        }
-        const after = out.proposals?.length ? await store.snapshot(roomId) : state;
-        return maskNamesDeep({
-          ok: true, accepted: true,
-          investigation: closedInvestigation(after.entities[player.id] ?? player, after),
-          facts: out.facts ?? [],
-        }, unknownPlaceholders(after, deps.appearance));
+        const result = await entry.outcome;
+        return reply.code(result.status).send(result.body);
       } finally {
-        leave();
+        if (decisionsInFlight.get(key) === entry) decisionsInFlight.delete(key);
+      }
+
+      async function runVerifyDecision(): Promise<{ status: number; body: unknown }> {
+        const leave = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
+        if (!leave) return { status: 409, body: { ok: false, code: "E_TURN_BUSY", message: "房间正在处理另一个行动。" } };
+        try {
+          const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
+          const expectedSeq = await store.load?.(roomId);
+          const state = await store.snapshot(roomId);
+          const player = state.entities[playerOf(state, userId) ?? ""];
+          if (!hasClosedStacks(player)) {
+            return { status: 409, body: { ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" } };
+          }
+          const causeId = `verify_${roomId}_${verifyBody.clientTurnId}`;
+          const request = hash([player.id, verifyBody.clientTurnId]);
+          const events = await store.events(roomId, 0);
+          const recorded = events.find((event) => event.type === "decision.recorded" &&
+            event.actorId === player.id && event.causedBy === causeId);
+          const receipt = recorded ? VerifyReceipt.parse(recorded.payload) : undefined;
+          if (receipt) {
+            if (receipt.request !== request || receipt.digest !== digest) {
+              return { status: 409, body: { ok: false, code: "E_PRECONDITION", message: "核对内容已变化，请使用新的请求 ID。" } };
+            }
+            return { status: 200, body: maskNamesDeep({
+              ok: true, accepted: receipt.accepted, replay: true,
+              investigation: closedInvestigation(player, state), facts: receipt.facts,
+            }, unknownPlaceholders(state, deps.appearance)) };
+          }
+          // 兼容只有已接受事件的旧档。新记录由上面的角色与摘要校验处理。
+          if (events.some((event) => event.causedBy === causeId) &&
+              !events.some((event) => event.type === "decision.recorded" && event.causedBy === causeId)) {
+            return { status: 200, body: maskNamesDeep({
+              ok: true, accepted: true, replay: true,
+              investigation: closedInvestigation(player, state),
+              facts: ["这次核对已经提交过，进度以存档为准。"],
+            }, unknownPlaceholders(state, deps.appearance)) };
+          }
+          if (!deps.storyJudge) {
+            return { status: 503, body: {
+              ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
+              message: "核对服务未配置，暂时无法判定；可以继续聊天。",
+            } };
+          }
+          const out = await verifyClosedStacks(state, player, verifyBody, { judge: deps.storyJudge });
+          if (!out.ok) {
+            const status = out.code === "E_JEV_TIMEOUT" ? 504 : out.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
+            return { status, body: {
+              ok: false, code: out.code, retryable: out.retryable === true, message: out.message,
+            } };
+          }
+          {
+            const seq = expectedSeq ?? 0;
+            const result = await arbiterRef.apply(roomId, out.proposals ?? [], {
+              v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+              type: "tick", payload: { step: verifyBody.step, clientTurnId: verifyBody.clientTurnId },
+            }, {
+              expectedSeq,
+              decisionReceipt: { operation: "verify", request, digest, accepted: out.accepted === true, facts: out.facts ?? [] },
+            });
+            if (!result.ok) {
+              const code = result.error?.code ?? "E_PRECONDITION";
+              return { status: code === "E_STORE_FAULT" ? 503 : 409, body: {
+                ok: false, code, retryable: code !== "E_PRECONDITION",
+                message: "核对结果写入失败，进度未推进；请刷新后重试。",
+              } };
+            }
+            // 与 conversation.step 的提交路径一致：只有真正 applied 的事件才进入 live memory。
+            for (const ev of result.events) deps.memory.ingest?.(ev);
+          }
+          const after = out.proposals?.length ? await store.snapshot(roomId) : state;
+          return { status: 200, body: maskNamesDeep({
+            ok: true, accepted: out.accepted === true,
+            investigation: closedInvestigation(after.entities[player.id] ?? player, after),
+            facts: out.facts ?? [],
+          }, unknownPlaceholders(after, deps.appearance)) };
+        } finally {
+          leave();
+        }
       }
     });
   });
@@ -1208,7 +1260,12 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const replay = (await store.events(roomId, 0)).some((event) => event.causedBy === causeId);
         if (replay) {
           const investigation = closedInvestigation(player, state);
-          return maskNamesDeep({ ok: true, replay: true, investigation }, unknownPlaceholders(state, deps.appearance));
+          const chosen = closedEndings.find(e => e.route === player.attrs[closedStacks.keys.route]);
+          if (!chosen || chosen.id !== parsed.data.choice) {
+            return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "结局与原请求不一致。" });
+          }
+          const ending = { id: chosen.id, label: chosen.label, reply: chosen.reply };
+          return maskNamesDeep({ ok: true, replay: true, investigation, ending, facts: [chosen.reply] }, unknownPlaceholders(state, deps.appearance));
         }
         const out = endingClosedStacks(state, player, parsed.data);
         if (!out.ok) {
@@ -1230,7 +1287,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const after = await store.snapshot(roomId);
         const chosen = closedEndings.find(({ id }) => id === parsed.data.choice);
         return maskNamesDeep({
-          ok: true, ending: chosen ? { id: chosen.id, label: chosen.label, reply: chosen.reply } : undefined,
+          ok: true, facts: chosen ? [chosen.reply] : [], ending: chosen ? { id: chosen.id, label: chosen.label, reply: chosen.reply } : undefined,
           investigation: closedInvestigation(after.entities[player.id] ?? player, after),
         }, unknownPlaceholders(after, deps.appearance));
       } finally {

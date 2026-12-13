@@ -194,7 +194,7 @@ export class EventSourcedMemory implements Memory {
   }
 
   /** 召回：先按 owner/作用域/账号过滤，再打分与装箱（forced 不占预算） */
-  async recall(q: MemoryQuery): Promise<MemoryHit[]> {
+  async recall(q: MemoryQuery, include?: (record: Readonly<MemoryRecord>) => boolean): Promise<MemoryHit[]> {
     const tiers = q.tiers ?? ["short", "long"];
     const candidates = (this.byRoom.get(q.roomId) ?? []).filter((rec) => {
       if (rec.ownerId !== q.ownerId) return false;
@@ -205,6 +205,8 @@ export class EventSourcedMemory implements Memory {
       const isWorldScope = q.scope === "world";
       if (!isWorldScope && q.userId && rec.userId && rec.userId !== q.userId) return false;
       if (q.scope === "world" && q.worldId && rec.worldId && rec.worldId !== q.worldId) return false;
+      // 剧情层已投影的内容不占召回预算，保留原始记录供其他消费者使用。
+      if (include && rec.visibility !== "secret" && !include(rec)) return false;
       return true;
     });
     const about = q.about ?? [];
