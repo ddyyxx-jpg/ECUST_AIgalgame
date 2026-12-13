@@ -232,6 +232,13 @@ export class DefaultArbiter {
         budget.memSeq = memBackup;
         return { ok: false, mode, seq: seqBefore, applied: [], rejected: sim.rejected, events: [] };
       }
+      if (opts.decisionReceipt) {
+        const seq = seqBefore + sim.events.length + 1;
+        sim.events.push({
+          v: 1, id: `decision_${seq}`, roomId, seq, ts: this.now(), actorId: cause.actorId,
+          causedBy: cause.id, type: "decision.recorded", payload: structuredClone(opts.decisionReceipt),
+        });
+      }
       // 提交标记必须是这批事件的最后一条：它的 seq 即本回合 committedSeq。
       // 只有本批成功落盘时才带标记，失败批次不会留下"已提交"的假证据。
       if (opts.commitEvidence && sim.events.length > 0) {

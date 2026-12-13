@@ -134,7 +134,7 @@ async function advance(f: Fx, stepCount: number, start = 0): Promise<void> {
     }
     await move(f, task.doneAtLoc);
     const res = await verify(f, {
-      step: task.id, text: NATURAL[task.id]!,
+      step: task.id, text: NATURAL[task.id] ?? task.verify.claims.join("，"),
       ...(task.doneOnTalk ? { target: task.doneOnTalk } : {}),
       clientTurnId: `g1a-${task.id}`,
     });
@@ -172,8 +172,10 @@ it("G1a 七人生产模型端口：本人场景/称呼/来源，无 secret、未
       expect(prompt, `${npcId} leaked testimony id`).not.toMatch(/ts_[a-z_]+/);
       if (npcId === "npc_closed_lin") {
         expect(prompt).toContain("你在一楼看不见里面的情况");
+        expect(prompt).toContain("具体保管方式");
         expect(prompt).not.toContain("三楼闭架库门口拉起警戒线");
       }
+      expect(prompt, npcId).not.toMatch(/从后上方一击|几秒内失去意识|办公室抽屉里|门是撬开的/);
       if (npcId === "npc_closed_jin") {
         // 老赵不知道玩家姓名；人物标签不能自动暴露真名。
         expect(prompt).not.toContain("林晓");
@@ -226,7 +228,8 @@ it("G1a t1/t2/t4：解锁后证词延续、withheld 移除，t4 后老许/林静
     const bai4 = closedStacksKnowledge(state4, "npc_closed_bai")!;
     expect(JSON.stringify(lin4)).not.toContain("法医说");
     expect(JSON.stringify(lin4)).not.toContain("现场初步判断（未经证实）");
-    expect(JSON.stringify(bai4)).toContain("你到现场时门是撬开的");
+    expect(JSON.stringify(bai4)).not.toContain("门是撬开的");
+    expect(JSON.stringify(bai4.witnessed)).toContain("门内第一排书架旁");
     expect(JSON.stringify(bai4)).toContain("法医说");
     expect(JSON.stringify(bai4)).not.toContain("等尸检报告");
     expect(JSON.stringify(bai4)).not.toContain("钥匙在她口袋里");
@@ -234,12 +237,98 @@ it("G1a t1/t2/t4：解锁后证词延续、withheld 移除，t4 后老许/林静
     await move(f, "loc_library");
     const linPrompt = await talkTo(f, "npc_closed_lin", "老许后来怎么说？");
     expect(linPrompt).toContain("周文英今晚值班");
+    expect(linPrompt.split(closedTasks[0]!.testimony!.text)).toHaveLength(2);
     expect(linPrompt).not.toContain("法医说");
     await move(f, "loc_health");
     const baiPrompt = await talkTo(f, "npc_closed_bai", "法医报告呢？");
     expect(baiPrompt).toContain("法医说");
+    expect(baiPrompt.split("几秒内失去意识")).toHaveLength(2);
     expect(baiPrompt).not.toContain("现场初步判断（未经证实）");
     expect(baiPrompt).not.toContain("钥匙在她口袋里");
+  } finally {
+    f.restore();
+    await f.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("物证比对后撤下等待判断，结局不能重新激活初始事实，重启保持一致", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1a-ending-"));
+  let f = await boot(dataDir);
+  try {
+    await advance(f, 11);
+    expect(await talkTo(f, "npc_closed_bai")).toContain("还要等物证比对");
+    await advance(f, 12, 11);
+    const compared = await talkTo(f, "npc_closed_bai");
+    expect(compared).not.toContain("还要等物证比对");
+    expect(compared.split("几秒内失去意识")).toHaveLength(2);
+    expect(compared).toContain("暗红痕迹");
+    await advance(f, 14, 12);
+    const last = closedTasks.at(-1)!;
+    for (const prop of closedProps.filter((entry) => entry.taskIds.includes(last.id))) {
+      await move(f, prop.locId);
+      await inspect(f, last.id, prop.id);
+    }
+    await move(f, last.doneAtLoc);
+    const result = await post(f, `${f.path}/story/ending`, { choice: "police", confirm: true, clientTurnId: "g1a-end" });
+    expect(result.json().ok, result.body).toBe(true);
+    for (const restart of [false, true]) {
+      if (restart) {
+        f.restore();
+        await f.app.close();
+        f = await boot(dataDir, f);
+      }
+      const state = await f.deps.store.snapshot(f.roomId);
+      const bai = closedStacksKnowledge(state, "npc_closed_bai")!;
+      expect(JSON.stringify(bai)).toContain("证据链已经闭合");
+      expect(JSON.stringify(bai)).not.toContain("还要等物证比对");
+      expect(bai.withheld).toHaveLength(0);
+      expect(JSON.stringify(closedStacksKnowledge(state, "npc_closed_lin"))).not.toContain("现场初步判断");
+    }
+  } finally {
+    f.restore();
+    await f.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("真实旧开局整条跳过，包含相同地点的独立记忆在重启前后保留，证词只注入一次", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1a-seed-"));
+  let f = await boot(dataDir);
+  try {
+    const npcId = "npc_closed_lin";
+    const seed = "旧版身份行\n旧版关系行\n今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。";
+    const independent = "还书地点在图书馆二楼。";
+    const seq = (await f.deps.store.events(f.roomId, 0)).at(-1)!.seq;
+    const legacy = [
+      { content: seed, tags: ["认识", "同一所学校", "闭架"] },
+      { content: independent, tags: ["还书"] },
+      { content: `对方向你出示了工作证，并核对了案情。你承认：${closedTasks[0]!.testimony!.text}`, tags: ["story", "closed_stacks", "核对"] },
+    ];
+    const saved = await f.deps.arbiter.apply(f.roomId, legacy.map(({ content, tags }) => ({
+      op: "memory.write" as const,
+      args: { ownerId: npcId, content, tags, salience: 8,
+        visibility: "private", about: [f.actorId] },
+      reason: "导入旧档",
+    })), {
+      v: 1, id: "evt_legacy", roomId: f.roomId, seq: seq + 1, ts: Date.now(),
+      actorId: npcId, type: "room.bootstrap", payload: {},
+    } as Envelope);
+    expect(saved.ok).toBe(true);
+    for (const event of saved.events) f.deps.memory.ingest?.(event);
+    await advance(f, 1);
+    for (const restart of [false, true]) {
+      if (restart) {
+        f.restore();
+        await f.app.close();
+        f = await boot(dataDir, f);
+      }
+      const prompt = await talkTo(f, npcId);
+      expect(prompt).not.toMatch(/旧版身份行|旧版关系行|玩家是来查案的林晓/);
+      expect(prompt).toContain(independent);
+      expect(prompt.split(closedTasks[0]!.testimony!.text)).toHaveLength(2);
+      expect(f.deps.memory.all(f.roomId).some((row) => row.content === seed)).toBe(true);
+    }
   } finally {
     f.restore();
     await f.app.close();

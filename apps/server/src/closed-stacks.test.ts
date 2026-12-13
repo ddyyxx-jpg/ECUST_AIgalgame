@@ -125,6 +125,9 @@ it.each([0, 1, 2, 3])("《闭架》经真实 HTTP/FileStore 完成十五步并�
         expect(ended.statusCode, ended.body).toBe(200);
         expect(ended.json().ok, ended.body).toBe(true);
         expect(ended.json().ending.id).toBe(["police", "principal", "broker", "keep"][ending]);
+        expect(ended.json().facts).toEqual([ended.json().ending.reply]);
+        const again = await post("ending", { choice: ended.json().ending.id, confirm: true, clientTurnId: `ending-${ending}` });
+        expect(again.json()).toMatchObject({ replay: true, ending: ended.json().ending, facts: ended.json().facts });
         break;
       }
       const beforeVerify = await deps.store.snapshot(roomId);
@@ -220,6 +223,11 @@ it("陈默只收到室友关系；证词、证据展示与私谈按角色可见�
       expect(judge.calls).toBe(before + 1);
       mode = "accept";
     }
+    const rejected = { step: t1.id, target: t1.doneOnTalk, text: "钥匙", clientTurnId: "mode-reject" };
+    const calls = judge.calls;
+    expect((await verify(rejected)).json()).toMatchObject({ accepted: false, replay: true });
+    expect((await verify({ ...rejected, text: "换一句" })).statusCode).toBe(409);
+    expect(judge.calls).toBe(calls);
     const t1Accepted = await verify({ step: t1.id, target: t1.doneOnTalk, text: "两把钥匙在你身上", clientTurnId: "t1" });
     expect(t1Accepted.statusCode, t1Accepted.body).toBe(200);
     expect(t1Accepted.json().accepted, t1Accepted.body).toBe(true);
@@ -353,3 +361,47 @@ it("旧《闭架》档只按已完成步骤回填交付过的线索，不猜查�
     await rm(dataDir, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("拒绝并发只判一次，重启后复用，超时仍可重试", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "story-replay-"));
+  let service = await setup(dataDir);
+  try {
+    const { roomId } = (await service.app.inject({
+      method: "POST", url: "/api/v1/rooms", headers,
+      payload: { mode: "solo", scenarioId: closedStacks.scenarioId },
+    })).json();
+    const post = (path: string, payload: object) => service.app.inject({
+      method: "POST", url: `/api/v1/rooms/${roomId}/story/${path}`, headers, payload,
+    });
+    const body = { step: "t1", target: "npc_closed_lin", text: "她在值班吗？", clientTurnId: "retry" };
+    expect((await post("inspect", { step: "t1", propId: "lib_stretcher" })).statusCode).toBe(200);
+    let mode: JudgeMode = "reject";
+    const judge = fakeJudge(() => mode);
+    service.deps.storyJudge = judge;
+    const results = await Promise.all([post("verify", body), post("verify", body)]);
+    // 并发同 ID 共用同一次判定：两个请求都成功、结果一致，外部判定只调用一次。
+    expect(results.map((r) => r.statusCode)).toEqual([200, 200]);
+    expect(results.map((r) => r.json().accepted)).toEqual([false, false]);
+    expect(judge.calls).toBe(1);
+    // 同 ID 不同输入并发：后者必须报冲突，不能复用前者判定，也不新增外部调用。
+    const race = { ...body, clientTurnId: "race-conflict" };
+    const conflicts = await Promise.all([post("verify", race), post("verify", { ...race, text: "另一句" })]);
+    expect(conflicts.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(judge.calls).toBe(2);
+    await service.app.close();
+    service = await setup(dataDir);
+    service.deps.storyJudge = judge;
+    expect((await post("verify", body)).json()).toMatchObject({ replay: true, accepted: false });
+    expect(judge.calls).toBe(2);
+    mode = "timeout";
+    const next = { ...body, clientTurnId: "timeout" };
+    expect((await post("verify", next)).statusCode).toBe(504);
+    mode = "accept";
+    expect((await post("verify", next)).json().accepted).toBe(true);
+    expect((await post("verify", { ...next, text: "新的内容" })).statusCode).toBe(409);
+    expect(judge.calls).toBe(4);
+  } finally {
+    await service.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

@@ -810,14 +810,18 @@ const token = scopeRef.current.current();
       }
       const clientTurnId = reuseId ?? `${Date.now()}_${++turnSeq.current}`;
 
+      let committed = false;
+      let delivered = false;
       const apply = (ev: ConversationEvent) => {
         if (!current()) return;
         if (ev.type === "conversation.committed") {
+          committed = true;
           setState(ev.state);
           setStateRev((v) => v + 1);
         }
         // 引擎把玩家自己的 utterance 作为 delivery 投回来：真行已到，清掉乐观行
         if (ev.type === "conversation.utterance" && ev.delivery.to === actorId && ev.delivery.speaker === actorId) {
+          delivered = ev.delivery.content === utterance?.content;
           setPendingLines([]);
         }
         convView.current = reduceConversationView(convView.current, ev, {
@@ -870,6 +874,7 @@ const token = scopeRef.current.current();
             targetNpc?.id,
           );
         }
+        if (current() && committed && delivered) return clientTurnId;
       } catch (e) {
         if (!current() || token.signal.aborted) return;
         if (isUnauthorized(e)) {
@@ -907,7 +912,7 @@ const token = scopeRef.current.current();
         ? { id: draft.target, name: stateRef.current?.entities[draft.target]?.name ?? draft.target }
         : null;
       const raw = draft.content ?? draft.action ?? "";
-      void dispatchConversationTurn(raw, targetNpc, true, undefined, draft);
+      return dispatchConversationTurn(raw, targetNpc, true, undefined, draft);
     },
     [convMode, dispatchConversationTurn],
   );

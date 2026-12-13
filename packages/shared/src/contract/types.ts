@@ -361,6 +361,8 @@ export interface AttrExpectation {
 }
 
 export interface ApplyOptions {
+  /** 只供服务端提交确定判定，空提案亦可留存拒绝结果。 */
+  decisionReceipt?: { operation: string; request: string; digest: string; accepted: boolean; facts: string[] };
   /** 默认 atomic：任何一条被拒 → 整批不落库（03 §2.3 / 02 §4） */
   mode?: ApplyMode;
   /** 乐观并发：与当前 seq 不符 → 整批拒绝（E_SEQ_GAP），防止基于过期状态提交 */
