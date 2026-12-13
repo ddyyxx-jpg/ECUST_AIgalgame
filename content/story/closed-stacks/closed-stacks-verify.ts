@@ -84,7 +84,7 @@ export function buildVerifyQuestions(
         `玩家正在《闭架》第 ${taskNumber} 步「${task.title}」中${audience}核对证据。` +
         "判断玩家原话是否基于可见证据，完整表达要核对或询问的内容。" +
         "玩家只需要说出自己已经看到的事实并提出问题，不需要预先说出只有对方才知道的答案；" +
-        "合理求证不等于猜测。要核对的内容是：" + task.verify.claims.join("；") + "。",
+        "合理求证不等于猜测。多轮时按顺序合并同一对象的发言，以最后一次明确更正为准；仅凭指代无法确定事实时拒绝，不把旧说法覆盖最新否定。要核对的内容是：" + task.verify.claims.join("；") + "。",
       criteria: {
         accept: `玩家基于可见证据表达：${task.verify.claims.join("；")}；没有否定、无依据断言或与已知信息冲突。`,
         reject: "否定、只转述、遗漏关键事实、把无依据猜测当事实、或表述含糊。",
@@ -169,7 +169,7 @@ function proposeAccepted(
       args: {
         ownerId: target.id,
         content: npcSummary.slice(0, 480),
-        tags: ["story", "closed_stacks", "核对"],
+        tags: ["story", "closed_stacks", "核对", ...(task.testimony ? [task.testimony.id] : [])],
         salience: 100,
         visibility: "private",
         about: [player.id],

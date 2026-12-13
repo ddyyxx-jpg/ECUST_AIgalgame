@@ -16,23 +16,25 @@ import type {
   Registry,
   Delivery,
   NpcOutcome,
+  MemoryRecord,
   WorldState,
 } from "../../../shared/src/index.ts";
 import type { EventLog } from "../store.ts";
 import { isRoomSyncFault } from "../store-write.ts";
 import type { ArbiterApplyResult, DefaultArbiter } from "../arbiter.ts";
 import type { EventSourcedMemory } from "../memory.ts";
-import { conversationSnapshotSchema, type ConversationSnapshot, type RestoreResult } from "./conversation-snapshot.ts";
+import { conversationSnapshotSchema, readCommittedRound, type ConversationSnapshot, type RestoreResult } from "./conversation-snapshot.ts";
 import type { SceneManager } from "./scene.ts";
 import type { NpcAgent } from "./npc-agent.ts";
 import type { ConversationAudit } from "./audit.ts";
-import { StoreFlushError, rememberRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import { StoreFlushError, rememberRecent, snapshotRecent, runStep, type StoreRetry } from "./conversation.step.ts";
 
 export interface ConversationDeps {
   store: EventLog;
   arbiter: DefaultArbiter;
   registry: Registry;
   memory: EventSourcedMemory;
+  includeMemory?: (state: Readonly<WorldState>, record: Readonly<MemoryRecord>) => boolean;
   modes: Map<string, UtteranceModeDef>;
   policy: ConversationPolicy;
   scene: SceneManager;
@@ -160,7 +162,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
   exportSessions(roomId?: RoomId): ConversationSnapshot {
     const sessions = [...this.sessions.values()]
       .filter((s) => !roomId || s.roomId === roomId)
-      .map((s) => structuredClone(s));
+      .map((s) => ({ ...structuredClone(s), recent: snapshotRecent(s) }));
     // #123 P1-1：幂等缓存与会话一起持久化，否则重启后同 clientTurnId 会生成新回合且不计费。
     // 按房间导出时只带该房间会话的 key，避免跨房串缓存。
     const exportedIds = new Set(sessions.map((s) => s.id));
@@ -190,13 +192,16 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       return { restored: 0, degraded: true, sessions: [], reason: "invalid" };
     }
     const restored: string[] = [];
+    const legacy = new Set<Id>();
     let mismatched = false;
-    for (const s of parsed.data.sessions) {
+    for (const { recent, ...s } of parsed.data.sessions) {
       // 显式校验：传入 roomId 时，会话的 roomId 必须与之完全一致，否则视为错档（#106）
       if (roomId && s.roomId !== roomId) { mismatched = true; continue; }
       if (this.sessions.has(s.id)) continue;
       if (s.turn >= s.maxTurns) s.status = "closed";
       this.sessions.set(s.id, s);
+      if (!recent) legacy.add(s.id);
+      else for (const r of recent) rememberRecent(s, r.turn, r.deliveries);
       const n = Number(s.id.replace(/^conv_/, ""));
       if (Number.isFinite(n) && n > this.nextId) this.nextId = n;
       restored.push(s.id);
@@ -207,6 +212,11 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       const sid = this.seenSessionId(entry.key);
       if (sid === undefined || !restoredIds.has(sid) || this.seen.has(entry.key)) continue;
       this.seen.set(entry.key, entry.events as ConversationEvent[]);
+      if (legacy.has(sid)) {
+        const s = this.sessions.get(sid)!;
+        const r = readCommittedRound(entry.events, s.roomId, sid);
+        if (r) rememberRecent(s, r.turn, r.deliveries);
+      }
     }
     this.trim(this.seen, MAX_SEEN);
     // 只要出现 roomId 不一致的会话就降级：调用方应告警/重新加载正确快照（不静默吞掉）

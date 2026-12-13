@@ -144,19 +144,18 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
     expect(captured).toContain("【剧情·基础】");
   });
 
-  it("memorySuppress 只删旧 seed 整行，独立记忆仍保留", () => {
+  it("已按来源筛选的多行记忆不会因包含某个地点被删行", () => {
     const story = {
       premise: [{ text: "副本被撕" }],
       known: [{ text: "你知道 A" }],
       suspects: [], unknown: [], withheld: [], witnessed: [],
-      memorySuppress: ["地点在图书馆"],
     };
     const prompt = buildNpcPrompt({
       ...base,
       story,
-      memoryText: "- [第1天] 你是林静，今晚是十月二十八日 20:10 左右，地点在图书馆。\n- [第2天] 你收过一本旧书。",
+      memoryText: "- [第1天] 约定地点在图书馆。\n- [第2天] 你收过一本旧书。",
     }, modes, policy);
-    expect(prompt).not.toContain("地点在图书馆");
+    expect(prompt).toContain("约定地点在图书馆");
     expect(prompt).toContain("你收过一本旧书");
   });
 
