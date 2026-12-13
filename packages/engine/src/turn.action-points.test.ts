@@ -5,6 +5,7 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { LlmRequest, LlmResult, RoomId } from "../../shared/src/index.ts";
 import { DefaultArbiter } from "./arbiter.ts";
@@ -29,7 +30,9 @@ async function seed(store: EventSourcedStore, points: number): Promise<void> {
 }
 
 async function makeTurn(raw: string, store = new EventSourcedStore({ worldId: "w", locId: "loc_gate" })) {
-  const registry = new JsonRegistry(undefined, new URL("../../../content/registry", import.meta.url).pathname);
+  // Windows 上 URL.pathname 会给出 "/F:/..."，JsonRegistry 会读到空目录（attrs=0），
+  // 与 turn.expect-wiring.test.ts 同款修法：必须先 fileURLToPath。
+  const registry = new JsonRegistry(undefined, fileURLToPath(new URL("../../../content/registry", import.meta.url)));
   await registry.reload();
   const arbiter = new DefaultArbiter({ store, registry });
   const modules = new ModuleHost({ dir: "/tmp/galgame-no-modules" });
