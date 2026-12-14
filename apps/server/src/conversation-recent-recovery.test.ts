@@ -222,7 +222,8 @@ describe("B1 后半：快照缺失/落后时 NPC 近期上下文从已提交投�
         f3 = await restart(f2, async (p) => { await unlink(p).catch(() => {}); });
         await addressed(f3, "rc-rep-3", "REP-C 第三轮");
         const prompt = lastPrompt(f3, LIN);
-        expect(count(prompt, "REP-A")).toBe(1);
+        // 每次重启只认「最新会话段」：上一段（REP-A）不混入，本段（REP-B）恰一次
+        expect(count(prompt, "REP-A")).toBe(0);
         expect(count(prompt, "REP-B")).toBe(1);
         expect(f3.deps.conversation!.host.exportSessions(f3.roomId).sessions[0]!.turn).toBe(1); // 每次重启额度都从头算
       } finally {

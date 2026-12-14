@@ -401,6 +401,12 @@ export class ConversationHostV2 implements ConversationTurnV2 {
 
     // B1：快照写失败/落后/缺失时，重启后首次请求从已提交投递补近期上下文（每会话一次，不每轮扫日志）
     await this.ensureRecentContext(s);
+    // 兜底恢复可能把落后快照补到 maxTurns（或发现该会话早已结束）：必须在预算/模型/写入之前终止，
+    // 否则会以 turn+1 继续提交、把已关闭会话复活。已知幂等重放在上面的 seen 缓存已提前返回。
+    const statusAfterRecovery: ConversationSessionV2["status"] = s.status;
+    if (statusAfterRecovery !== "open" || s.turn >= s.maxTurns) {
+      return [{ type: "conversation.error", sessionId, code: "E_DIALOGUE_NOT_FOUND", message: this.deps.policy.messages.sessionNotFound }];
+    }
 
     // 放在幂等命中、会话校验与落盘重试之后：重放/重试旧回合不应清空另一个 host 正在用的波次预算
     this.deps.budget?.beginTick(s.roomId);

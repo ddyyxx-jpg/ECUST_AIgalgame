@@ -101,18 +101,11 @@ export class EventSourcedStore implements EventLog {
   }
 
   async events(roomId: RoomId, fromSeq: number, limit = Number.POSITIVE_INFINITY): Promise<Envelope[]> {
-    this.eventsCalls += 1;
     const log = this.logs.get(roomId) ?? [];
     return log.filter((e) => e.seq >= fromSeq).slice(0, limit);
   }
 
-  /** 观测用：走了多少次「全量 filter」的 events（B1 回归断言不该每窗全扫） */
-  eventsCalls = 0;
-  /** 观测用：走了多少次高效区间读取 */
-  rangeCalls = 0;
-
   eventsBetween(roomId: RoomId, fromSeq: number, toSeq: number): Envelope[] {
-    this.rangeCalls += 1;
     const log = this.logs.get(roomId) ?? [];
     if (fromSeq >= toSeq) return [];
     // seq 不变量：日志从 seq=1 连续追加，数组下标 = seq-1。连续时才切片；否则退回过滤（结果一致）。

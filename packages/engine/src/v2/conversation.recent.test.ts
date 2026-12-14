@@ -1,14 +1,15 @@
 /**
- * B1 后半返修红测：
- * 1) latestContiguousRounds 旧实现按 turn 全局分组，跨会话/重用 id 时把不同时间段混在一起；
- *    新语义必须从最新 seq 往前认定「最新会话段」，段内按轮取，不跨段合并，不用最大 turn 冒充最新。
- * 2) readRecentRounds 不能有 3200 条硬截断（seq1 有记录、其后 3200 条非投递时实测为空）；
- *    稀疏 >5 万仍可取到；最多 6 轮。
- * 3) 快照缺失恢复不得继承旧 turn 预算（maxTurns 已满的旧会话不能复活、新会话额度从头算）。
+ * B1 后半返修红测（针对 8a41a6e 的两个反例）：
+ *
+ * 1) 恢复把会话补到 maxTurns 后必须**在预算/模型/写入之前**终止本轮；
+ *    已知幂等重放仍要返回原 committed；之后同房间还能正常新开会话。
+ * 2) latestSessionSegment 必须按 seq 倒序找锚点：遇异会话、或同 turn 重复（turn 重用）即停；
+ *    同一条 delivery.recorded 内的多条投递要保留（Arbiter 每提交只有一条该事件）。
+ *    读取逐窗倒扫，不累计 unshift、不反复解析；稀疏日志无硬截断。
  */
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import type { ApplyOptions, ConversationEvent, Delivery, Entity, Envelope, Proposal, RoomId, Utterance } from "../../../shared/src/index.ts";
+import { describe, expect, it, vi } from "vitest";
+import type { ConversationEvent, Delivery, Entity, Envelope, Utterance } from "../../../shared/src/index.ts";
 import { MockLlm } from "../../../llm/src/mock.ts";
 import { DefaultArbiter } from "../arbiter.ts";
 import { EventSourcedStore } from "../store.ts";
@@ -26,13 +27,11 @@ import { latestSessionSegment, readRecentRounds } from "./conversation.recent.ts
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const MODES = `${ROOT}content/v2/utterance-modes.json`;
 const POLICY = `${ROOT}content/v2/conversation-policy.json`;
-const ROOM = "room_recent";
+const ROOM = "room_recent2";
 const PLR = "plr_self";
 const LIN = "npc_lin";
 const MA = "npc_ma";
 const GATE = "loc_library";
-
-const headers = { origin: "https://galgame.test" };
 
 function delivery(over: Partial<Delivery> = {}): Delivery {
   return { to: PLR, speaker: LIN, utteranceId: "u", mode: "addressed", channels: ["content"], content: "台词", ...over };
@@ -47,78 +46,98 @@ function texts(rounds: { turn: number; deliveries: Delivery[] }[]): string[] {
   return rounds.map((r) => `${r.turn}:${r.deliveries.map((d) => d.content ?? d.action ?? "").join("|")}`);
 }
 
-describe("最新会话段按 seq 认定，不按 turn 分组", () => {
-  it("不同 id：旧段 (s,1)(s,2) + 新段 (other,1) → 只返回新段第一轮，不混入旧段同 turn", () => {
+describe("最新会话段按 seq 锚点倒找，遇异会话/同轮重用即停", () => {
+  it("同会话同 turn 的两条不同 seq 是两次提交（turn 重用），不能合成一轮", () => {
     const events = [
-      record(1, "s", 1, [delivery({ content: "旧一" })]),
-      record(2, "s", 2, [delivery({ content: "旧二" })]),
-      record(3, "other", 1, [delivery({ content: "新一" })]),
+      record(1, "s", 1, [delivery({ content: "旧第一次" })]),
+      record(2, "s", 1, [delivery({ content: "新一次" })]),
     ];
-    expect(texts(latestSessionSegment(events))).toEqual(["1:新一"]);
-    // 指定会话 s：不能把 other 段的 turn1 并进 s 的 turn1，也不能把旧段 turn2 带回来
-    expect(texts(latestSessionSegment(events, "s"))).toEqual(["1:旧一", "2:旧二"]);
+    // 锚点=最新一条（turn1），再往前同 turn（不是 -1）→ 段在锚点处结束
+    expect(texts(latestSessionSegment(events))).toEqual(["1:新一次"]);
+    expect(texts(latestSessionSegment(events, "s"))).toEqual(["1:新一次"]);
   });
 
-  it("重用同 id：旧段 (1,2) + 新段又从 turn1 起 → 只认新段，不跨段合并", () => {
+  it("同一条事件内的多条投递保留为一轮的分片", () => {
     const events = [
-      record(1, "s", 1, [delivery({ content: "旧一" })]),
-      record(2, "s", 2, [delivery({ content: "旧二" })]),
-      record(3, "s", 1, [delivery({ content: "新一" })]),
+      record(1, "s", 1, [delivery({ content: "半句" }), delivery({ channels: ["action"], content: undefined, action: "点头" })]),
     ];
-    expect(texts(latestSessionSegment(events))).toEqual(["1:新一"]);
-    expect(texts(latestSessionSegment(events, "s"))).toEqual(["1:新一"]);
+    expect(texts(latestSessionSegment(events))).toEqual(["1:半句|点头"]);
   });
 
-  it("旧段标记缺席、新段恰一次（跨多轮且同 turn 多事件=Arbiter 单条写入）", () => {
+  it("指定会话 s 时边界仍按原始 seq 判定：中间夹了别的会话就停，不返回两轮", () => {
     const events = [
-      record(1, "old", 1, [delivery({ content: "OLD-1" })]),
-      record(2, "old", 2, [delivery({ content: "OLD-2" })]),
-      record(3, "new", 1, [delivery({ content: "NEW-1a" })]),
-      record(4, "new", 1, [delivery({ channels: ["action"], content: undefined, action: "点头" })]),
-      record(5, "new", 2, [delivery({ content: "NEW-2" })]),
+      record(1, "s", 1, [delivery({ content: "旧段" })]),
+      record(2, "other", 1, [delivery({ content: "别段" })]),
+      record(3, "s", 2, [delivery({ content: "新段" })]),
+    ];
+    // 锚点=s 的最新一条(turn2)；往前是 other → 停（不能跳过 other 把 s(turn1) 并进来）
+    expect(texts(latestSessionSegment(events, "s"))).toEqual(["2:新段"]);
+  });
+
+  it("连续两次单轮各一段（同 id 重用）：只认最新段，旧段标记缺席", () => {
+    const events = [
+      record(1, "s", 1, [delivery({ content: "OLD-SEG" })]),
+      record(2, "s", 1, [delivery({ content: "NEW-SEG" })]),
     ];
     const rounds = latestSessionSegment(events);
-    expect(texts(rounds)).toEqual(["1:NEW-1a|点头", "2:NEW-2"]);
-    const flat = JSON.stringify(rounds);
-    expect(flat).not.toContain("OLD-1");
-    expect(flat).not.toContain("OLD-2");
-    expect(flat.split("NEW-2").length - 1).toBe(1);
+    expect(texts(rounds)).toEqual(["1:NEW-SEG"]);
+    expect(JSON.stringify(rounds)).not.toContain("OLD-SEG");
   });
 });
 
-describe("readRecentRounds 不硬截断、稀疏可读、最多 6 轮、区间读取可行", () => {
-  async function storeWith(records: Envelope[], fillerCount: number): Promise<EventSourcedStore> {
+describe("readRecentRounds 逐窗倒扫、无硬截断、最多 6 轮", () => {
+  function storeWith(records: Envelope[], fillerCount: number): EventSourcedStore {
     const store = new EventSourcedStore({ worldId: "w1", locId: GATE });
     const all = [...records, ...Array.from({ length: fillerCount }, (_, i) => filler(records.length + i + 1))];
     store.append(ROOM, all);
     return store;
   }
 
-  it("seq1 有一条记录、其后 3200 条非投递事件 → 仍能读到它（旧实现 8×400 硬截断会返回空）", async () => {
-    const store = await storeWith([record(1, "s", 1, [delivery({ content: "SPARSE-3200" })])], 3200);
+  it("seq1 记录 + 其后 3200 条非投递 → 仍能读到；走 eventsBetween 区间读取（spy 计数）", async () => {
+    const store = storeWith([record(1, "s", 1, [delivery({ content: "SPARSE-3200" })])], 3200);
+    const eventsSpy = vi.spyOn(store, "events");
+    const rangeSpy = vi.spyOn(store, "eventsBetween");
     const rounds = await readRecentRounds(store, ROOM, { sessionId: "s" });
     expect(texts(rounds)).toEqual(["1:SPARSE-3200"]);
+    expect(eventsSpy).not.toHaveBeenCalled();
+    expect(rangeSpy.mock.calls.length).toBeGreaterThan(0);
+    eventsSpy.mockRestore();
+    rangeSpy.mockRestore();
   });
 
-  it("稀疏 >5 万条非投递事件 → 仍能读到记录，且不重复扫同一窗口", async () => {
-    const store = await storeWith([record(1, "s", 1, [delivery({ content: "SPARSE-50K" })])], 55_000);
+  it("稀疏 >5 万仍可读到；窗口数有界（每窗 400 条）", async () => {
+    const store = storeWith([record(1, "s", 1, [delivery({ content: "SPARSE-50K" })])], 55_000);
+    const rangeSpy = vi.spyOn(store, "eventsBetween");
     const rounds = await readRecentRounds(store, ROOM, { sessionId: "s" });
     expect(texts(rounds)).toEqual(["1:SPARSE-50K"]);
-    // 稀疏回溯全部走高效区间读取（eventsBetween），不走全量 filter 的 events()
-    expect(store.eventsCalls).toBe(0);
-    expect(store.rangeCalls).toBeGreaterThan(0);
-    expect(store.rangeCalls).toBeLessThanOrEqual(140);
+    expect(rangeSpy.mock.calls.length).toBeLessThanOrEqual(140);
+    rangeSpy.mockRestore();
   });
 
-  it("最多返回最近 6 轮（更早轮次不进）", async () => {
+  it("最多 6 轮", async () => {
     const records = Array.from({ length: 10 }, (_, i) => record(i + 1, "s", i + 1, [delivery({ content: `T${i + 1}` })]));
-    const store = await storeWith(records, 0);
-    const rounds = await readRecentRounds(store, ROOM, { sessionId: "s" });
+    const rounds = await readRecentRounds(storeWith(records, 0), ROOM, { sessionId: "s" });
     expect(rounds.map((r) => r.turn)).toEqual([5, 6, 7, 8, 9, 10]);
+  });
+
+  it("跨窗一致：段被窗口切分时仍只取最新段并正确拼接", async () => {
+    const events = [
+      record(1, "old", 1, [delivery({ content: "OLD" })]),
+      record(500, "s", 1, [delivery({ content: "S1" })]),
+      record(501, "s", 2, [delivery({ content: "S2" })]),
+    ];
+    const fillerBefore = Array.from({ length: 498 }, (_, i) => filler(i + 2));
+    const store = new EventSourcedStore({ worldId: "w1", locId: GATE });
+    store.append(ROOM, [...events.slice(0, 1), ...fillerBefore, ...events.slice(1)]);
+    // 再堆尾部非投递，让 500/501 落在不同窗口（窗口边界附近）
+    const tail = Array.from({ length: 900 }, (_, i) => filler(502 + i));
+    store.append(ROOM, tail);
+    const rounds = await readRecentRounds(store, ROOM, { sessionId: "s" });
+    expect(texts(rounds)).toEqual(["1:S1", "2:S2"]);
   });
 });
 
-// ---------------------------------------------------------------- 宿主级：恢复不得继承旧 turn 预算
+// ---------------------------------------------------------------- 宿主级：恢复补到 maxTurns 后不得再提交
 
 function entity(id: string, kind: Entity["kind"], name: string): Entity {
   return { id, kind, name, attrs: {}, tags: [], origin: "seed", canon: true, status: "active", createdAt: 0, updatedAt: 0 };
@@ -150,8 +169,8 @@ async function collect(it: AsyncIterable<ConversationEvent>): Promise<Conversati
   return out;
 }
 
-describe("快照缺失恢复不继承旧 turn 预算", () => {
-  it("旧会话 maxTurns=2 已关闭后：新会话从 turn 0 起、只恢复近期上下文，不复活旧会话", async () => {
+describe("恢复补到 maxTurns 的会话：预算/模型/写入之前终止，重放保留，可正常新开", () => {
+  it("hostB 用落后快照恢复后 run 不得提交 turn=3、不得调模型/写 seq；旧 id 重放仍返回原 committed", async () => {
     const store = new EventSourcedStore({ worldId: "w1", locId: GATE });
     store.append(ROOM, [
       env(1, "entity.created", { entity: entity(GATE, "loc", "图书馆") }),
@@ -164,29 +183,39 @@ describe("快照缺失恢复不继承旧 turn 预算", () => {
     const silentLlm = new MockLlm({ handler: () => JSON.stringify({ kind: "silent", reason: "test" }) });
     const hostA = await makeHost(store, silentLlm, policy);
     const old = await hostA.open({ roomId: ROOM, participants: [PLR, LIN, MA], maxTurns: 2 });
-    for (let i = 0; i < 2; i += 1) {
-      await collect(hostA.run(old.id, { clientTurnId: `old-${i}`, utterance: { id: `u${i}`, speaker: PLR, mode: "broadcast", content: `OLD-${i}` } }));
-    }
-    expect(hostA.get(old.id)?.status).toBe("closed");
+    const turn: Utterance = { id: "u0", speaker: PLR, mode: "broadcast", content: "第一轮" };
+    await collect(hostA.run(old.id, { clientTurnId: "old-0", utterance: turn }));
+    const snap = hostA.exportSessions(ROOM);
+    await collect(hostA.run(old.id, { clientTurnId: "old-1", utterance: { ...turn, id: "u1", content: "第二轮" } }));
     expect(hostA.get(old.id)?.turn).toBe(2);
+    expect(hostA.get(old.id)?.status).toBe("closed");
 
-    // 新进程：同一日志、快照缺失（markMissingSnapshot），新 host 新会话
-    const capture: string[] = [];
-    const llm = new MockLlm({ handler: (req) => { capture.push(req.messages.map((m) => m.content).join("\n")); return JSON.stringify({ kind: "silent", reason: "test" }); } });
-    const hostB = await makeHost(store, llm, policy);
-    hostB.markMissingSnapshot(ROOM);
+    // hostB：从落后快照恢复（turn=1），日志里已有 turn=2
+    const llmB = new MockLlm({ handler: () => JSON.stringify({ kind: "silent", reason: "test" }) });
+    const hostB = await makeHost(store, llmB, policy);
+    const restored = hostB.restoreSessions(snap, ROOM);
+    expect(restored.restored).toBe(1);
+    const seqBefore = store.seq(ROOM);
+    const callsBefore = llmB.calls;
+
+    const blocked = await collect(hostB.run(old.id, { clientTurnId: "new-after-close", utterance: { ...turn, id: "u2", content: "第三轮" } }));
+    expect(blocked.some((e) => e.type === "conversation.committed")).toBe(false);
+    expect(blocked).toHaveLength(1); // 只回错误，不产出业务事件
+    expect(blocked[0]).toMatchObject({ type: "conversation.error", code: "E_DIALOGUE_NOT_FOUND" });
+    expect(hostB.get(old.id)?.turn).toBe(2);
+    expect(hostB.get(old.id)?.status).toBe("closed");
+    expect(store.seq(ROOM)).toBe(seqBefore); // 没有写入（memory.write 等一条都没有）
+    expect(llmB.calls).toBe(callsBefore); // 预算/模型之前就终止
+
+    // 已知幂等重放仍要返回原 committed（snap 里带 old-0 的 seen 缓存）
+    const replay = await collect(hostB.run(old.id, { clientTurnId: "old-0", utterance: turn }));
+    expect(replay.some((e) => e.type === "conversation.committed")).toBe(true);
+    expect(store.seq(ROOM)).toBe(seqBefore);
+
+    // 之后可正常新开（同房间新会话从 turn 0 起）
     const fresh = await hostB.open({ roomId: ROOM, participants: [PLR, LIN, MA], maxTurns: 2 });
-    expect(fresh.turn).toBe(0);
-    await collect(hostB.run(fresh.id, { clientTurnId: "new-0", utterance: { id: "n0", speaker: PLR, mode: "broadcast", content: "NEW-0" } }));
-    expect(hostB.get(fresh.id)?.turn).toBe(1); // 从 0 起算，不继承旧 turn
-    expect(hostB.get(fresh.id)?.status).toBe("open");
-    // 旧会话不能复活：同房间拿到的仍是新会话
-    expect(hostB.getByRoom(ROOM)?.id).toBe(fresh.id);
-    // 恢复出来的近期上下文在提示词里（旧段内容），但只当作历史，不占额度
-    expect(capture.join("\n")).toContain("OLD-0");
-    // 第二次提交后额度用尽 → 新会话正常关闭（若继承了旧 turn 会提前/错位）
-    await collect(hostB.run(fresh.id, { clientTurnId: "new-1", utterance: { id: "n1", speaker: PLR, mode: "broadcast", content: "NEW-1" } }));
-    expect(hostB.get(fresh.id)?.turn).toBe(2);
-    expect(hostB.get(fresh.id)?.status).toBe("closed");
+    const ok = await collect(hostB.run(fresh.id, { clientTurnId: "fresh-0", utterance: { ...turn, id: "u3", content: "新会话第一轮" } }));
+    expect(ok.some((e) => e.type === "conversation.committed")).toBe(true);
+    expect(hostB.get(fresh.id)?.turn).toBe(1);
   });
 });
