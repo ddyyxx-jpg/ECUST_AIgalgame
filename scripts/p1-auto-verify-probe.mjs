@@ -16,7 +16,7 @@ import Fastify from "fastify";
 import { createApp } from "../apps/server/src/bootstrap.ts";
 import { registerRoutes } from "../apps/server/src/routes.ts";
 import { closedStacks } from "../content/story/closed-stacks/closed-stacks-data.ts";
-import { decideAutoVerify, initialTurnTrace, reduceTurnTrace } from "../apps/web/src/turn-trace.ts";
+import { decideAutoVerify, expectedUtteranceId, initialTurnTrace, reduceTurnTrace } from "../apps/web/src/turn-trace.ts";
 
 process.env.GALGAME_GOSSIP_SCAN_MS = "0";
 process.env.GALGAME_CONVERSATION_TICK_MS = "0";
@@ -63,10 +63,11 @@ function legacyDecision(events, actorId, sentContent) {
   return { autoVerify: committed && echoedEqual, committed, echoedEqual, anyNpcSpeech };
 }
 
-function newDecision(events, actorId, draft) {
+function newDecision(events, actorId, draft, clientTurnId) {
   // SSE 的 data 就是完整 ConversationEvent（含 type），这里直接用；不能拿 {type,data} 包装去喂 reducer
   const trace = events.reduce((state, ev) => reduceTurnTrace(state, ev.data, actorId), initialTurnTrace());
-  return { ...decideAutoVerify(trace, actorId, draft), trace };
+  // 本轮回显 ID 由服务端按 clientTurnId 派生（routes.ts:741/1028）
+  return { ...decideAutoVerify(trace, actorId, draft, expectedUtteranceId(clientTurnId)), trace };
 }
 
 async function main() {
@@ -126,7 +127,7 @@ async function main() {
     console.log("[sse] committed=", Boolean(commit), "outcomes=", JSON.stringify(commit?.outcomes));
     const draft = { mode: "addressed", target: LIN, content };
     console.log("[verdict] legacy=", JSON.stringify(legacyDecision(events, actorId, content)));
-    const nd = newDecision(events, actorId, draft);
+    const nd = newDecision(events, actorId, draft, clientTurnId);
     console.log("[verdict] new=", JSON.stringify({ autoVerify: nd.autoVerify, reason: nd.reason, utteranceId: nd.utteranceId, replyUtteranceId: nd.replyUtteranceId }));
     return { events, draft, nd };
   }
@@ -152,7 +153,7 @@ async function main() {
   const replayDeliveries = replayEvents.filter((e) => e.type === "conversation.utterance").map((e) => e.data.delivery);
   console.log("\n=== replay probe-a ===");
   console.log("[sse] deliveries=", replayDeliveries.length, "types=", replayEvents.map((e) => e.type).join(","));
-  const rd = newDecision(replayEvents, actorId, { mode: "addressed", target: LIN, content: "我去找陈默确认一下工作证上周文英的事，她今晚是在这里值班吗？" });
+  const rd = newDecision(replayEvents, actorId, { mode: "addressed", target: LIN, content: "我去找陈默确认一下工作证上周文英的事，她今晚是在这里值班吗？" }, "probe-a");
   console.log("[verdict] replay new=", JSON.stringify({ autoVerify: rd.autoVerify, reason: rd.reason, utteranceId: rd.utteranceId }));
   const after = deps.conversation.host.exportSessions(roomId);
   const turnBefore = before.sessions?.[0]?.turn;

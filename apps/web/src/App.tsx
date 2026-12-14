@@ -47,7 +47,7 @@ import { convModeAfterProbe, detectConversation, fetchUtteranceModes, runConvers
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
 import { DEFAULT_LISTEN_TIMEOUT_MS, initialConversationView, isListeningExpired, linesFromView, pendingLinesFor, reduceConversationView } from "./conversation-view.ts";
 import type { ConversationView } from "./conversation-view.ts";
-import { decideAutoVerify, initialTurnTrace, reduceTurnTrace, type AutoVerifyHandler } from "./turn-trace.ts";
+import { decideAutoVerify, expectedUtteranceId, initialTurnTrace, reduceTurnTrace, type AutoVerifyHandler } from "./turn-trace.ts";
 import DebugPanel from "./DebugPanel.tsx";
 import { cachedDebugToken, clearDebugToken, unlockDebug } from "./debug-api.ts";
 
@@ -888,10 +888,13 @@ const token = scopeRef.current.current();
         if (!current()) return;
         // 统一成功路径（正常发送 / 同 ID 断流重试都走到这里）：
         // 只有 committed 才算落库；是否自动核对由 decideAutoVerify 按「目标 NPC 真回复且玩家收到」判定。
+        // expectedId 是服务端按 clientTurnId 派生的本轮回显 ID（routes.ts:741/1028），
+        // 用来钉死「本轮」而不是流里出现的别的玩家回显（定向复审反例 1/2）。
         if (committed) {
-          const decision = decideAutoVerify(trace, actorId, utterance);
+          const expectedId = expectedUtteranceId(clientTurnId);
+          const decision = decideAutoVerify(trace, actorId, utterance, expectedId);
           if (decision.autoVerify && utterance) {
-            autoVerifyRef.current?.(utterance, clientTurnId, decision.utteranceId ?? `utt_${clientTurnId}`);
+            autoVerifyRef.current?.(utterance, clientTurnId, decision.utteranceId ?? expectedId);
           }
           return clientTurnId;
         }

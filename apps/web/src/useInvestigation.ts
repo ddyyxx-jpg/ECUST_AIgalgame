@@ -15,12 +15,20 @@ export function useInvestigation(roomId: string, enabled: boolean) {
   /** 当前房间：followUp 有 await，回来时必须确认还在同一个房间，避免换房后写到新房 */
   const roomRef = useRef(roomId);
   roomRef.current = roomId;
-  /** 已自动核对过的回合请求 ID（同一 clientTurnId 的重放不得重复判定/推进） */
-  const autoIssued = useRef(new Set<string>());
+  /**
+   * 自动核对占位：按「房间 + 当前步骤」隔离（换房/换步骤后互不影响，不跨房污染）。
+   * 读最新视图**之前**就占位，同一 clientTurnId 的并发（含断流重试回放）只发一次核对。
+   */
+  const autoIssued = useRef<{ scope: string; ids: Set<string> }>({ scope: "", ids: new Set() });
   const [view, setView] = useState<Investigation>();
   const [facts, setFacts] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const autoScope = () => {
+    const scope = `${roomId}\u0000${view?.step ?? ""}`;
+    if (autoIssued.current.scope !== scope) autoIssued.current = { scope, ids: new Set() };
+    return autoIssued.current;
+  };
 
   function refresh(signal: AbortSignal) {
     return fetchStoryView(roomId, signal).then((result) => {
@@ -31,7 +39,7 @@ export function useInvestigation(roomId: string, enabled: boolean) {
   useEffect(() => {
     recent.current = undefined;
     attempt.current = undefined;
-    autoIssued.current = new Set();
+    autoIssued.current = { scope: "", ids: new Set() };
     setView(undefined);
     setFacts([]);
     setError("");
@@ -104,23 +112,32 @@ export function useInvestigation(roomId: string, enabled: boolean) {
     const room = roomId;
     const signal = connection.current?.signal;
     if (!signal || signal.aborted || !view?.current || !draft.target || draft.mode !== "addressed") return;
-    // 同一回合只自动核对一次：断流重试会回放同一条 SSE，不能重复判定/推进。
-    if (autoIssued.current.has(requestId)) return;
+    // 先占位再 await：同一回合（含断流重试回放、并发）只允许发一次核对。
+    const scope = autoScope();
+    if (scope.ids.has(requestId)) return;
+    scope.ids.add(requestId);
     // 行走和对话会改变在场条件，不用发送前缓存的 ready。
     const latest = await fetchStoryView(room, signal).catch(() => undefined);
-    if (!latest || signal.aborted || roomRef.current !== room) return;
-    if (latest.step !== view.step) return;
+    if (!latest || signal.aborted || roomRef.current !== room || latest.step !== view.step) {
+      // 没有真正发出：释放占位（换房/换步骤后仍可重新判定，不把「没发」永久当「已发」）。
+      scope.ids.delete(requestId);
+      return;
+    }
     const inquiry = nextInquiry(latest.investigation, draft, recent.current, utteranceId);
     recent.current = inquiry;
-    if (!inquiry) return;
-    autoIssued.current.add(requestId);
+    if (!inquiry) {
+      scope.ids.delete(requestId);
+      return;
+    }
+    const sent = { value: false };
     const ok = await run(async (s, step) => {
+      sent.value = true;
       const result = await verifyStory(room, step, inquiry.text, inquiry.target, s, `chat_${requestId}`);
       if (!s.aborted && result.accepted) recent.current = undefined;
       return result.accepted ? result : { ...result, facts: [] };
     });
-    // 换房/取消导致的 false 不算已核对，允许在新一轮重新判定；真失败保留占位，由玩家手动重试。
-    if (!ok && signal.aborted) autoIssued.current.delete(requestId);
+    // run 因 submitting/取消提前返回时并没有发出核对，不能永久占用占位；真失败保留占位，转手动重试。
+    if (!ok && (!sent.value || signal.aborted)) scope.ids.delete(requestId);
   }
 
   function ending(choice: EndingChoice["id"]): Promise<boolean> {
