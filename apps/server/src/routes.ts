@@ -1038,7 +1038,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       let turns: { sessionId: string; turn: number; seq: number; deliveries: Record<string, unknown>[] }[] = [];
       while (cursorEnd >= 1 && turns.length < limit) {
         const from = Math.max(1, cursorEnd - MAX_PAGE + 1);
-        const chunk = await deps.store.events(roomId, from, cursorEnd - from + 1);
+        const chunk = log.eventsBetween(roomId, from, cursorEnd + 1);
         const windowTurns = collect(chunk);
         if (windowTurns.length > 0) turns = [...windowTurns, ...turns];
         cursorEnd = from - 1;

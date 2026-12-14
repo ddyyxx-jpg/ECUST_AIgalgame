@@ -40,6 +40,12 @@ export interface EventLog extends Store {
   load(roomId: RoomId): Promise<number>;
   /** 内存视图里的最新 seq。**未 load 前不可信**（文件实现此时返回 0） */
   seq(roomId: RoomId): number;
+  /**
+   * 连续 seq 前提下的高效区间读取（[fromSeq, toSeq)）：实现按数组下标切片，
+   * 不再对整个日志做 `filter`。seq 不连续时自动退化为 events 过滤（结果一致）。
+   * 调用前需先 `load(roomId)`（文件实现）。B1：会话历史/近期上下文回溯用它避免每窗全量扫描。
+   */
+  eventsBetween(roomId: RoomId, fromSeq: number, toSeq: number): Envelope[];
   /** 同步视图；返回的对象是内部状态，调用方不得修改（要改就用 snapshot） */
   state(roomId: RoomId): WorldState;
   /**
@@ -95,8 +101,26 @@ export class EventSourcedStore implements EventLog {
   }
 
   async events(roomId: RoomId, fromSeq: number, limit = Number.POSITIVE_INFINITY): Promise<Envelope[]> {
+    this.eventsCalls += 1;
     const log = this.logs.get(roomId) ?? [];
     return log.filter((e) => e.seq >= fromSeq).slice(0, limit);
+  }
+
+  /** 观测用：走了多少次「全量 filter」的 events（B1 回归断言不该每窗全扫） */
+  eventsCalls = 0;
+  /** 观测用：走了多少次高效区间读取 */
+  rangeCalls = 0;
+
+  eventsBetween(roomId: RoomId, fromSeq: number, toSeq: number): Envelope[] {
+    this.rangeCalls += 1;
+    const log = this.logs.get(roomId) ?? [];
+    if (fromSeq >= toSeq) return [];
+    // seq 不变量：日志从 seq=1 连续追加，数组下标 = seq-1。连续时才切片；否则退回过滤（结果一致）。
+    const contiguous = log.length === 0 || (log[0]!.seq === 1 && log[log.length - 1]!.seq === log.length);
+    if (!contiguous) return log.filter((e) => e.seq >= fromSeq && e.seq < toSeq);
+    const start = Math.max(0, fromSeq - 1);
+    const end = Math.min(log.length, toSeq - 1);
+    return start >= end ? [] : log.slice(start, end);
   }
 
   async replay(roomId: RoomId, toSeq?: number): Promise<WorldState> {

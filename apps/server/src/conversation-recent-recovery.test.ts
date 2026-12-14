@@ -174,8 +174,8 @@ describe("B1 后半：快照缺失/落后时 NPC 近期上下文从已提交投�
         const prompt = lastPrompt(f2, LIN);
         expect(prompt).toContain("MISS-A");
         expect(prompt).toContain("回复1");
-        // 轮次连续：恢复沿用上一段编号，新回合是 turn=2
-        expect(f2.deps.conversation!.host.exportSessions(f2.roomId).sessions[0]!.turn).toBe(2);
+        // 快照缺失的新会话不继承旧额度：turn 从 0 起，这一轮提交后是 1（上下文仍恢复）
+        expect(f2.deps.conversation!.host.exportSessions(f2.roomId).sessions[0]!.turn).toBe(1);
       } finally {
         await f2.app.close();
         f2.restore();
@@ -224,7 +224,7 @@ describe("B1 后半：快照缺失/落后时 NPC 近期上下文从已提交投�
         const prompt = lastPrompt(f3, LIN);
         expect(count(prompt, "REP-A")).toBe(1);
         expect(count(prompt, "REP-B")).toBe(1);
-        expect(f3.deps.conversation!.host.exportSessions(f3.roomId).sessions[0]!.turn).toBe(3);
+        expect(f3.deps.conversation!.host.exportSessions(f3.roomId).sessions[0]!.turn).toBe(1); // 每次重启额度都从头算
       } finally {
         await f3?.app.close();
         f3?.restore();
@@ -283,7 +283,7 @@ describe("B1 后半：快照缺失/落后时 NPC 近期上下文从已提交投�
       await addressed(f, "rc-cost-1", "COST-A 第一轮");
       const f2 = await restart(f, async (p) => { await unlink(p).catch(() => {}); });
       try {
-        const spy = vi.spyOn(f2.deps.store as unknown as { events: (...args: unknown[]) => Promise<unknown[]> }, "events");
+        const spy = vi.spyOn(f2.deps.store as unknown as { eventsBetween: (...args: unknown[]) => unknown[] }, "eventsBetween");
         await addressed(f2, "rc-cost-2", "COST-B 第二轮");
         const first = spy.mock.calls.length;
         await addressed(f2, "rc-cost-3", "COST-C 第三轮");

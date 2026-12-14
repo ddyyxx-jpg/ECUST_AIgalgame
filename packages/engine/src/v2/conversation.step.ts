@@ -62,9 +62,30 @@ interface Round {
  * 用 WeakMap 挂 session：会话被宿主淘汰时条目自动回收，不污染冻结契约。
  */
 const recentBySession = new WeakMap<ConversationSessionV2, Round[]>();
+/**
+ * 提示词里的轮次编号展示偏移（B1）：快照缺失后从已提交投递恢复近期对话时，
+ * 会话仍从 turn 0 起（不继承旧额度），但历史轮次要接在恢复内容后面编号，避免与新回合重号。
+ * 只影响提示词里的「第N轮」编号；会话 turn / maxTurns 额度不受影响。
+ */
+const roundOffsets = new WeakMap<ConversationSessionV2, number>();
+
+export function setRoundOffset(s: ConversationSessionV2, offset: number): void {
+  if (Number.isFinite(offset) && offset > 0) roundOffsets.set(s, offset);
+}
+
+export function roundOffsetOf(s: ConversationSessionV2): number {
+  return roundOffsets.get(s) ?? 0;
+}
+
+/** 会话 turn（额度口径）→ 提示词轮次编号（展示口径） */
+export function displayTurn(s: ConversationSessionV2, turn: number): number {
+  return turn + roundOffsetOf(s);
+}
 
 export function rememberRecent(s: ConversationSessionV2, turn: number, fresh: readonly Delivery[]): void {
-  if (!fresh.length || turn > s.turn) return;
+  // turn 是**展示口径**（会话 turn + 恢复偏移），可能大于当前会话 turn（快照缺失后恢复的历史段）；
+  // 这里只按轮次去重，不拿 s.turn 当上界，否则恢复的历史轮次会被整段丢弃。
+  if (!fresh.length || !Number.isFinite(turn) || turn < 1) return;
   const rounds = recentBySession.get(s) ?? [];
   if (rounds.some((r) => r.turn === turn)) return;
   // 每个接收者各自保留最近 K 个有投递的回合，私信不能挤掉其他人的历史。
@@ -549,7 +570,7 @@ export async function runStep(
   restorePhase(ctx, player.utterance, listening);
   const decisions = await decideStep(ctx, player.utterance);
   await auditStep(ctx, decisions, player.utterance);
-  if (await commitStep(ctx, player.utterance)) rememberRecent(s, s.turn, ctx.fresh);
+  if (await commitStep(ctx, player.utterance)) rememberRecent(s, displayTurn(s, s.turn), ctx.fresh);
 }
 
 export type { Id };

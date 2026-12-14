@@ -27,7 +27,7 @@ import { conversationSnapshotSchema, readCommittedRound, type ConversationSnapsh
 import type { SceneManager } from "./scene.ts";
 import type { NpcAgent } from "./npc-agent.ts";
 import type { ConversationAudit } from "./audit.ts";
-import { StoreFlushError, rememberRecent, snapshotRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import { StoreFlushError, displayTurn, rememberRecent, roundOffsetOf, setRoundOffset, snapshotRecent, runStep, type StoreRetry } from "./conversation.step.ts";
 import { readRecentRounds } from "./conversation.recent.ts";
 
 export interface ConversationDeps {
@@ -171,7 +171,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
   exportSessions(roomId?: RoomId): ConversationSnapshot {
     const sessions = [...this.sessions.values()]
       .filter((s) => !roomId || s.roomId === roomId)
-      .map((s) => ({ ...structuredClone(s), recent: snapshotRecent(s) }));
+      .map((s) => ({ ...structuredClone(s), recent: snapshotRecent(s), roundOffset: roundOffsetOf(s) }));
     // #123 P1-1：幂等缓存与会话一起持久化，否则重启后同 clientTurnId 会生成新回合且不计费。
     // 按房间导出时只带该房间会话的 key，避免跨房串缓存。
     const exportedIds = new Set(sessions.map((s) => s.id));
@@ -203,12 +203,13 @@ export class ConversationHostV2 implements ConversationTurnV2 {
     const restored: string[] = [];
     const legacy = new Set<Id>();
     let mismatched = false;
-    for (const { recent, ...s } of parsed.data.sessions) {
+    for (const { recent, roundOffset, ...s } of parsed.data.sessions) {
       // 显式校验：传入 roomId 时，会话的 roomId 必须与之完全一致，否则视为错档（#106）
       if (roomId && s.roomId !== roomId) { mismatched = true; continue; }
       if (this.sessions.has(s.id)) continue;
       if (s.turn >= s.maxTurns) s.status = "closed";
       this.sessions.set(s.id, s);
+      setRoundOffset(s, roundOffset ?? 0);
       if (!recent) legacy.add(s.id);
       else for (const r of recent) rememberRecent(s, r.turn, r.deliveries);
       // B1：恢复出来的会话在首次请求时核对日志是否有快照之后的新轮次（快照写失败/落后）
@@ -263,9 +264,11 @@ export class ConversationHostV2 implements ConversationTurnV2 {
 
   /**
    * B1：快照投影缺失/落后时用**已提交投递**补近期上下文（每位收件者最近 6 轮）。
-   * - 新会话（turn=0 且启动时该房快照缺失）：取最新连续一段会话的轮次并沿用轮次编号，
-   *   防止 sessionId/turn 重用后新 turn 重号与恢复内容冲突；
-   * - 快照恢复的会话：只补日志里比快照更新的轮次（按 turn 去重，rememberRecent 仍按收件者限 6 轮）。
+   * - 新会话（turn=0 且启动时该房快照缺失）：只恢复近期对话，**不继承旧 turn 额度**：
+   *   会话 turn 仍从 0 起（旧会话即使 maxTurns 已满也不会复活、新会话额度从头算），
+   *   提示词轮次编号用一个展示偏移接在恢复内容之后；
+   * - 快照恢复的会话：只补日志里比快照更新的轮次（同会话真实发生的提交，额度照常累计；
+   *   若补到 maxTurns 则按既有语义关闭，不复活）。
    * 投递自带逐收件者 channels，私语正文只到收件人、旁听只有可见的 action/notice，不会串人。
    */
   private async ensureRecentContext(s: ConversationSessionV2): Promise<void> {
@@ -279,14 +282,21 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       if (!rounds.length) return;
       const maxLogTurn = rounds[rounds.length - 1]!.turn;
       if (adopt) {
-        s.turn = maxLogTurn;
+        // 不继承旧额度：turn 保持 0；历史轮次只做提示词展示（偏移 = 恢复段最大 turn）
+        setRoundOffset(s, maxLogTurn);
         for (const round of rounds) rememberRecent(s, round.turn, round.deliveries);
         s.lastLocId = this.deps.store.state(s.roomId).room.scene.locId;
         return;
       }
-      const maxExisting = snapshotRecent(s).reduce((max, round) => Math.max(max, round.turn), 0);
+      const offset = roundOffsetOf(s);
+      const maxExistingDisplay = snapshotRecent(s).reduce((max, round) => Math.max(max, round.turn), 0);
+      const maxExistingQuota = Math.max(0, maxExistingDisplay - offset);
       if (maxLogTurn > s.turn) s.turn = maxLogTurn;
-      for (const round of rounds) if (round.turn > maxExisting) rememberRecent(s, round.turn, round.deliveries);
+      for (const round of rounds) {
+        if (round.turn > maxExistingQuota) rememberRecent(s, round.turn + offset, round.deliveries);
+      }
+      // 补上的轮次已把额度用满 → 按既有语义关掉，不能复活已结束的会话
+      if (s.turn >= s.maxTurns) s.status = "closed";
     } catch {
       // 兜底恢复失败不阻断本轮；把待检查标记放回去，下次请求再试
       if (adopt) this.openRecovery.add(s.roomId);
@@ -383,7 +393,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       const all = [...pending.out, done];
       // 落盘重试成功后也要记账，否则同一轮 auto 会被重复放行
       if (pending.auto) pending.s.autoRounds = (pending.s.autoRounds ?? 0) + 1;
-      rememberRecent(pending.s, pending.s.turn, pending.fresh);
+      rememberRecent(pending.s, displayTurn(pending.s, pending.s.turn), pending.fresh);
       this.remember(key, all);
       this.pendingFlush.delete(key);
       return all;
