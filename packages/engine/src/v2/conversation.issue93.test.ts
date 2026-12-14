@@ -214,7 +214,8 @@ describe("Issue #93 行为修复", () => {
     expect(committed(second)).toMatchObject({ turn: 1 });
     expect(host.get(session.id)?.turn).toBe(1);
     expect(llm.calls).toBe(2); // 重试不重跑 NPC
-    expect(store.seq(ROOM)).toBe(7); // 玩家 + NPC 各一条 memory.write
+    // 玩家 + NPC 各一条 memory.write，再加 B1 的一批 delivery.recorded（每轮一条记录事件）
+    expect(store.seq(ROOM)).toBe(8);
     const third = await collect(host.run(session.id, input));
     expect(count(third, "conversation.committed")).toBe(1); // 幂等：仍是那一次提交
     expect(store.appendCalls).toBe(callsBefore + 1);

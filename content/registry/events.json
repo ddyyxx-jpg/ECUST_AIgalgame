@@ -3,6 +3,11 @@
   "events": [
     { "type": "decision.recorded", "when": "服务端判定结果与提案原子提交", "broadcast": false },
     {
+      "type": "delivery.recorded",
+      "when": "会话回合的逐收件者投递与提案同批提交（B1：刷新/重启后重建玩家可见台词）",
+      "broadcast": false
+    },
+    {
       "type": "msg.sent",
       "when": "msg.send 经 Arbiter 校验通过后",
       "broadcast": false,

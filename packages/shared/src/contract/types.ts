@@ -363,6 +363,13 @@ export interface AttrExpectation {
 export interface ApplyOptions {
   /** 只供服务端提交确定判定，空提案亦可留存拒绝结果。 */
   decisionReceipt?: { operation: string; request: string; digest: string; accepted: boolean; facts: string[] };
+  /**
+   * 只供服务端会话宿主：本轮**已经投递**给各收件者的最小记录，与提案同批追加为
+   * `delivery.recorded` 事件（B1：刷新/重启后按已提交事件重建玩家可见的 v2 台词）。
+   * 记录的是投递结果本身（已过审核、已按收件者裁剪），不是原始模型输出；
+   * 玩家出口按 `to` 过滤，不会串人。
+   */
+  deliveryRecords?: DeliveryRecord[];
   /** 默认 atomic：任何一条被拒 → 整批不落库（03 §2.3 / 02 §4） */
   mode?: ApplyMode;
   /** 乐观并发：与当前 seq 不符 → 整批拒绝（E_SEQ_GAP），防止基于过期状态提交 */
@@ -373,6 +380,24 @@ export interface ApplyOptions {
    * 空数组/未传 → 行为与 3.7.0 完全一致；先校验 expectedSeq，再校验本项。
    */
   expectAttrs?: AttrExpectation[];
+}
+
+/**
+ * 一轮会话里投递给某个收件者的最小记录（B1）。字段与 v2 `Delivery` 同形，
+ * 额外带会话/回合号用于按轮次恢复；只有 `to` 对应的收件者能拿回它。
+ */
+export interface DeliveryRecord {
+  sessionId: string;
+  turn: number;
+  to: ActorId;
+  speaker: ActorId;
+  utteranceId: string;
+  mode: string;
+  target?: string;
+  channels: ("content" | "action" | "notice")[];
+  content?: string;
+  action?: string;
+  notice?: string;
 }
 
 export interface ApplyResult {

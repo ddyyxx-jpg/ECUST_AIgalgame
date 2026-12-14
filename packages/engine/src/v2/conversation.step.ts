@@ -8,7 +8,7 @@ import { isRoomSyncFault } from "../store-write.ts";
 import type { ArbiterApplyResult } from "../arbiter.ts";
 import type {
   ActorId, AttrExpectation, ConversationEvent, ConversationSessionV2, ConversationTurnInput,
-  Delivery, Envelope, Id, MemoryHit, NpcOutcome, Proposal, Utterance, WorldState,
+  Delivery, DeliveryRecord, Envelope, Id, MemoryHit, NpcOutcome, Proposal, Utterance, WorldState,
 } from "../../../shared/src/index.ts";
 import { deliver, validateUtterance } from "./delivery.ts";
 import { shouldWake, type SceneManager } from "./scene.ts";
@@ -23,6 +23,13 @@ export interface StoreRetry {
   cause: Envelope;
   expectedSeq: number;
   expectAttrs: AttrExpectation[];
+  /** B1：落盘重试也要把同一批逐收件者投递记录补上，否则重试成功后历史缺这一轮 */
+  deliveryRecords?: DeliveryRecord[];
+}
+
+/** 本轮已投递记录（B1）：turn 取即将提交的回合号，与提案同批落库 */
+function deliveryRecordsFor(s: ConversationSessionV2, fresh: readonly Delivery[]): DeliveryRecord[] {
+  return fresh.map((delivery) => ({ sessionId: s.id, turn: s.turn + 1, ...delivery }));
 }
 
 export class StoreFlushError extends Error {
@@ -454,7 +461,8 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<boolean>
     out.push(await ctx.commit(s, applied, ctx.outcomes));
     s.lastLocId = ctx.state.room.scene.locId;
   };
-  if (!ctx.proposals.length) {
+  const records = deliveryRecordsFor(s, ctx.fresh);
+  if (!ctx.proposals.length && records.length === 0) {
     await finish({ ok: true, mode: "atomic", seq: seq + 1, stateAfter: ctx.state, applied: [], rejected: [], events: [] });
     return true;
   }
@@ -462,12 +470,15 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<boolean>
   // 若期间被别的提交改过（后台 tick / 另一请求）→ 整批 E_PRECONDITION，不叠加旧值 delta。
   const applied = await arbiter.apply(s.roomId, ctx.proposals, cause, {
     expectedSeq: seq, captureState: true, expectAttrs: expectAttrsFor(ctx.state, ctx.proposals),
+    // B1：逐收件者投递记录与提案同批追加；提案为空（纯投递回合）也要留记录
+    ...(records.length ? { deliveryRecords: records } : {}),
   });
   if (!applied.ok) {
     // ③ 写盘失败是暂时故障：必须走 retryable 分支，绝不能进 seen 缓存
     if (applied.error?.code === "E_STORE_FAULT") {
       throw new StoreFlushError(s.roomId, applied, deps.policy.messages.storeFlushFailed, {
         ops: ctx.proposals, cause, expectedSeq: seq, expectAttrs: expectAttrsFor(ctx.state, ctx.proposals),
+        ...(records.length ? { deliveryRecords: records } : {}),
       }, ctx.fresh, ctx.outcomes);
     }
     out.push({
