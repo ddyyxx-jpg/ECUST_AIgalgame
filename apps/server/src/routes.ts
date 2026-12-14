@@ -988,6 +988,51 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       return reply.code(200).send({ ok: true, v2: true });
     });
 
+    /**
+     * B1：刷新/重启后恢复玩家可见的 v2 台词。只从**已提交事件**（`delivery.recorded`）重建，
+     * 不读会话快照：提交成功后快照写失败/丢失也能恢复。
+     * - 只回 `to === 本房玩家` 的投递（发件/收件/旁听各看各的，不串人）；
+     * - 按 seq 顺序、每轮一条记录；未认识 NPC 真名照旧脱敏；
+     * - 没有记录的旧房间返回空数组，不猜私语。
+     */
+    app.get("/api/v1/rooms/:roomId/conversation/history", async (req, reply) => {
+      const { roomId } = req.params as { roomId: string };
+      if (!(await roomGate(roomId, reply))) return reply;
+      const q = req.query as { actorId?: string; limit?: string };
+      const access = await guardRoom(req, reply, deps, roomId, userIdOf, q.actorId ? { actorId: q.actorId } : {});
+      if (!access) return reply;
+      const snapshot = await deps.store.snapshot(roomId);
+      const viewer = playerOf(snapshot, access.userId);
+      if (!viewer) return reply.code(403).send({ ok: false, code: "E_FORBIDDEN", message: "当前账号在本房间没有玩家角色" });
+      const limit = clampLimit(q.limit, 100, 40);
+      // Store 只暴露 events(fromSeq, limit)，没有 tail 查询：分页扫到日志尾（有上限），
+      // 再从尾部取最近 limit 轮。房间级会话本身有 maxTurns 上限，扫描量可控。
+      const all: Envelope[] = [];
+      let from = 1;
+      for (let page = 0; page < 10; page += 1) {
+        const chunk = await deps.store.events(roomId, from, 2000);
+        all.push(...chunk);
+        if (chunk.length < 2000) break;
+        from = chunk[chunk.length - 1]!.seq + 1;
+      }
+      const lastSeq = all.length > 0 ? all[all.length - 1]!.seq : 0;
+      const placeholders = unknownPlaceholders(snapshot, deps.appearance);
+      const turns: { sessionId: string; turn: number; deliveries: Record<string, unknown>[] }[] = [];
+      for (const env of all) {
+        if (env.type !== "delivery.recorded") continue;
+        const payload = env.payload as { sessionId?: unknown; turn?: unknown; deliveries?: unknown };
+        if (typeof payload.sessionId !== "string" || typeof payload.turn !== "number" || !Array.isArray(payload.deliveries)) continue;
+        const mine = payload.deliveries.filter((entry) => (entry as { to?: unknown }).to === viewer);
+        if (mine.length === 0) continue;
+        turns.push({
+          sessionId: payload.sessionId,
+          turn: payload.turn,
+          deliveries: maskNamesDeep(mine, placeholders) as Record<string, unknown>[],
+        });
+      }
+      return { ok: true, actorId: viewer, turns: turns.slice(-limit), lastSeq };
+    });
+
     // 前端 demo 的说话类型选择器（方案 A）：从引擎已加载的模式表读出 id/label 与"需要目标/动作/是否纯动作"。
     // 与探测端点同口径（roomGate + guardRoom），不让非成员借它确认房间存在；纯读数据，不改任何状态。
     app.get("/api/v1/rooms/:roomId/conversation/modes", async (req, reply) => {

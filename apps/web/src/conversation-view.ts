@@ -367,3 +367,32 @@ export function linesFromView(view: ConversationView, opts: LinesFromViewOpts): 
   }
   return out;
 }
+
+export interface RestoredConversationView {
+  view: ConversationView;
+  lines: Line[];
+}
+
+/**
+ * B1：用服务端按收件者过滤过的「已提交投递」重建 v2 视图与可渲染行（刷新/重启续玩）。
+ * 复用 reduceConversationView：同一 utteranceId 的多条投递合并，重放/分片不会重复出行；
+ * 行 id 从调用方的全局计数器分配，避免与 v1 历史行撞 key。
+ */
+export function restoredConversation(
+  turns: readonly { turn: number; deliveries: Delivery[] }[],
+  opts: { selfActorId: string; nameOf: (actorId: ActorId) => string; nextLineId: () => number },
+): RestoredConversationView {
+  let view = initialConversationView();
+  for (const turn of turns) {
+    for (const delivery of turn.deliveries) {
+      view = reduceConversationView(view, { type: "conversation.utterance", delivery }, {
+        selfActorId: opts.selfActorId,
+        now: 0,
+        lineId: opts.nextLineId,
+      });
+    }
+  }
+  const lastTurn = turns[turns.length - 1]?.turn;
+  if (lastTurn !== undefined) view = { ...view, committedTurn: lastTurn };
+  return { view, lines: linesFromView(view, { selfActorId: opts.selfActorId, nameOf: opts.nameOf }) };
+}

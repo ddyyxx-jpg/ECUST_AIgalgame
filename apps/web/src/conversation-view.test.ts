@@ -10,6 +10,7 @@ import {
   linesFromView,
   pendingLinesFor,
   reduceConversationView,
+  restoredConversation,
   viewerParts,
 } from "./conversation-view.ts";
 import type { ConversationView, ReduceCtx } from "./conversation-view.ts";
@@ -297,5 +298,54 @@ describe("pendingLinesFor（乐观玩家行）", () => {
     expect(pendingLinesFor(view, me, "你好啊", undefined, { sinceLineIndex: view.lines.length })).toEqual([
       { kind: "player", text: "你好啊" },
     ]);
+  });
+});
+
+describe("B1 刷新/重启：用已提交投递重建 v2 历史", () => {
+  it("按 seq 顺序铺出玩家自己与 NPC 的台词；同一 utteranceId 只出行一次（重放/分片不重复）", () => {
+    let seq = 0;
+    const turns = [
+      {
+        turn: 1,
+        deliveries: [
+          delivery({ to: ME, speaker: ME, utteranceId: "u1", channels: ["content"], content: "我说的话" }),
+          delivery({ to: ME, speaker: NPC, utteranceId: "u2", channels: ["content"], content: "林雨的回答", target: ME }),
+        ],
+      },
+      {
+        turn: 2,
+        deliveries: [
+          delivery({ to: ME, speaker: ME, utteranceId: "u3", channels: ["content"], content: "第二句" }),
+          // 同一条投递在恢复流里重复到达：按 utteranceId 去重，不重复出行
+          delivery({ to: ME, speaker: ME, utteranceId: "u3", channels: ["content"], content: "第二句" }),
+        ],
+      },
+    ];
+    const restored = restoredConversation(turns, {
+      selfActorId: ME,
+      nameOf: (id) => (id === NPC ? "林雨" : id),
+      nextLineId: () => (seq += 1),
+    });
+    expect(restored.lines.map((line) => line.kind)).toEqual(["player", "npc", "player"]);
+    expect(restored.lines[0]!.text).toBe("我说的话");
+    expect(restored.lines[1]!.text).toContain("林雨的回答");
+    expect(restored.lines[2]!.text).toBe("第二句");
+    expect(restored.view.committedTurn).toBe(2);
+  });
+
+  it("没有历史时为空；通知通道不冒充台词（旁听提示按系统行铺）", () => {
+    const empty = restoredConversation([], {
+      selfActorId: ME,
+      nameOf: (id) => id,
+      nextLineId: () => 1,
+    });
+    expect(empty.lines).toEqual([]);
+    expect(empty.view.committedTurn).toBe(0);
+
+    let id = 0;
+    const noticeOnly = restoredConversation([
+      { turn: 1, deliveries: [delivery({ to: ME, speaker: NPC, utteranceId: "n1", channels: ["notice"], content: undefined, action: undefined, notice: "这句话是对你说的" })] },
+    ], { selfActorId: ME, nameOf: (id2) => id2, nextLineId: () => (id += 1) });
+    expect(noticeOnly.lines).toEqual([{ id: noticeOnly.lines[0]!.id, kind: "system", text: "这句话是对你说的" }]);
   });
 });

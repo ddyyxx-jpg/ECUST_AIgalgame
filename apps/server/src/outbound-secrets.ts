@@ -48,6 +48,15 @@ function visibleMemory(env: Envelope, viewer: string | undefined): boolean {
 /** 单条事件裁剪：plot 事件剥 GM 字段，私忆按 owner 过滤；其余事件原样返回 */
 export function projectEventForPlayer(env: Envelope, viewer?: string): Envelope | undefined {
   if (env.type === "decision.recorded") return undefined;
+  // B1：会话投递记录只给收件者本人那一份；匿名/非收件者整条丢掉，避免从 /events 串人。
+  if (env.type === "delivery.recorded") {
+    const payload = env.payload as { deliveries?: unknown };
+    if (!Array.isArray(payload.deliveries)) return undefined;
+    const mine = payload.deliveries.filter((entry) => (entry as { to?: unknown }).to === viewer);
+    if (mine.length === 0) return undefined;
+    const { deliveries: _all, ...rest } = env.payload as Record<string, unknown>;
+    return { ...env, payload: { ...rest, deliveries: mine } };
+  }
   // attr.changed 的 payload 带 key/to；sim_lease 是内部租约（下一步目标/剩余 tick），
   // 不能靠 /state 剥了就算完——历史事件和 map.tick 的 events 都走这里。
   if (env.type === "attr.changed") {
