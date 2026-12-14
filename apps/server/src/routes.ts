@@ -1030,14 +1030,18 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         }
         return out;
       };
-      const MAX_TAIL_EVENTS = 50_000;
-      let span = Math.max(400, limit * 8);
-      let turns = collect([]);
-      while (true) {
-        const from = Math.max(1, lastSeq - span + 1);
-        turns = collect(await deps.store.events(roomId, from, span));
-        if (turns.length >= limit || from === 1 || span >= MAX_TAIL_EVENTS) break;
-        span = Math.min(MAX_TAIL_EVENTS, span * 2);
+      const MAX_PAGE = 2000;
+      // 从日志尾按**不重叠**的有界窗口向前走：每窗读一段，凑够 limit 轮或到日志起点就停。
+      // 不能像旧实现那样「从一个起点开始加倍扩窗再整段重读」——稀疏记录超过上限就会返回空、
+      // 也避免反复累计同一批分片。注意 store.events 内部仍是 O(事件数) 过滤，窗数随距离增长。
+      let cursorEnd = lastSeq; // 含
+      let turns: { sessionId: string; turn: number; seq: number; deliveries: Record<string, unknown>[] }[] = [];
+      while (cursorEnd >= 1 && turns.length < limit) {
+        const from = Math.max(1, cursorEnd - MAX_PAGE + 1);
+        const chunk = await deps.store.events(roomId, from, cursorEnd - from + 1);
+        const windowTurns = collect(chunk);
+        if (windowTurns.length > 0) turns = [...windowTurns, ...turns];
+        cursorEnd = from - 1;
       }
       return { ok: true, actorId: viewer, turns: turns.slice(-limit), lastSeq };
     });

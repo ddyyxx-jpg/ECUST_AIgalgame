@@ -32,6 +32,10 @@ export interface ConversationLine {
   sessionId?: Id;
   /** 恢复历史的稳定身份（来自事件 seq）：会话 id 在快照丢失后会重号，这里用它兜住 */
   identity?: string;
+  /** 该轮已提交（settled）还是本次流里的临时行；重放只清临时行 */
+  settled?: boolean;
+  /** 来自持久历史恢复（刷新/重启/快照丢失后重建），opened 时保留、不参与实时归并 */
+  fromHistory?: boolean;
 }
 
 export interface ConversationError {
@@ -179,7 +183,15 @@ export function reduceConversationView(
 ): ConversationView {
   switch (ev.type) {
     case "conversation.opened":
-      return { ...initialConversationView(), participants: [...ev.participants], sessionId: ev.sessionId };
+      // 服务端只在**新开**会话时发 opened（同会话续聊不发）。刷新/快照丢失后重开会话时，
+      // 已恢复的持久历史必须留着，否则刷新后旧台词会整段消失；临时状态与轮次按新会话重置。
+      // 换房/登出的隔离由 App.resetRoomUi 把整个 view 重置为 initial 保证（这里不跨房间保留）。
+      return {
+        ...initialConversationView(),
+        participants: [...ev.participants],
+        sessionId: ev.sessionId,
+        lines: state.lines.filter((line) => line.fromHistory === true),
+      };
 
     case "conversation.utterance": {
       const delivery = ev.delivery;
@@ -193,6 +205,8 @@ export function reduceConversationView(
       const identity = ctx.identity;
       const idx = state.lines.findIndex((l) => {
         if (l.kind !== "utterance" || l.utteranceId !== delivery.utteranceId || l.speaker !== delivery.speaker) return false;
+        // 恢复出来的持久历史行不参与实时归并：快照丢失后新会话可能重用同 sessionId/turn/utteranceId
+        if (!identity && l.fromHistory) return false;
         return identity ? l.identity === identity : l.turn === turn && l.sessionId === sessionId;
       });
       if (idx === -1) {
@@ -207,6 +221,7 @@ export function reduceConversationView(
               utteranceId: delivery.utteranceId,
               parts,
               turn,
+              settled: false,
               ...(sessionId ? { sessionId } : {}),
               ...(identity ? { identity } : {}),
             },
@@ -270,15 +285,19 @@ export function reduceConversationView(
     case "conversation.committed": {
       // 只有这里推进权威轮次；state/proposals 本身由 App 直接交给 setState。
       const sessionId = ev.sessionId;
-      // 重放「刚提交过的这一轮」（断流重试/重启后回放）：本批 utterance 会被标成 committedTurn+1，
-      // 这里把那些超前于该轮的行丢掉，避免恢复出来的历史行旁边再多一份重复台词。
-      // 只处理 ev.turn === 当前已提交轮次 的情形；回放更早的轮次不动已渲染的更新轮次。
-      const replaying = ev.turn === state.committedTurn;
+      // 已提交/已恢复的行不再改动；本次流里还没结算的临时行单独拿出去判断。
+      const settledLines = state.lines.filter((line) => line.settled === true || line.fromHistory === true);
+      const pendingLines = state.lines.filter((line) => line.settled !== true && line.fromHistory !== true);
+      // 重放已提交过的轮次（断流重试/重启后回放）：只丢弃本次流的临时行，
+      // 绝不按「turn 大小」全局过滤——那会把别的会话/更高轮次的历史记录一起删掉。
+      if (ev.turn <= state.committedTurn) {
+        return { ...state, ...(sessionId ? { sessionId } : {}), lines: settledLines, error: null };
+      }
       return {
         ...state,
         ...(sessionId ? { sessionId } : {}),
-        committedTurn: Math.max(state.committedTurn, ev.turn),
-        ...(replaying ? { lines: state.lines.filter((line) => line.turn <= ev.turn) } : {}),
+        committedTurn: ev.turn,
+        lines: [...settledLines, ...pendingLines.map((line) => ({ ...line, settled: true, turn: ev.turn }))],
         error: null,
       };
     }
@@ -437,5 +456,7 @@ export function restoredConversation(
   }
   const lastTurn = turns[turns.length - 1]?.turn;
   if (lastTurn !== undefined) view = { ...view, committedTurn: lastTurn };
+  // 恢复出来的行标记为持久历史 + 已结算：opened 时保留、重放时不动、实时归并不合并
+  view = { ...view, lines: view.lines.map((line) => ({ ...line, settled: true, fromHistory: true })) };
   return { view, lines: linesFromView(view, { selfActorId: opts.selfActorId, nameOf: opts.nameOf }) };
 }

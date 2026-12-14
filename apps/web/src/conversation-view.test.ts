@@ -433,3 +433,81 @@ describe("B1 定向返修：重复 utteranceId 必须按会话/轮次/说话人�
     expect(live.lines[1]!.parts.map((part) => part.text).join("")).toContain("新台词");
   });
 });
+
+describe("B1 二次返修：重放只清本次流临时行、opened 保留已恢复历史", () => {
+  const NPC_A = "npc_a";
+  const NPC_B = "npc_b";
+
+  function restoredThree() {
+    let id = 0;
+    const restored = restoredConversation([
+      { sessionId: "s0", turn: 7, seq: 10, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u10", content: "s0 的话" })] },
+      { sessionId: "s1", turn: 1, seq: 11, deliveries: [delivery({ speaker: NPC_B, utteranceId: "u11", content: "s1 的话" })] },
+      { sessionId: "s2", turn: 1, seq: 12, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u12", content: "s2 的话" })] },
+    ], { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    return { restored, nextId: () => (id += 1) };
+  }
+
+  it("重放 s2 的 utterance + committed(turn=1)：只丢本次临时行，s0/turn7 等已提交记录不消失", () => {
+    const { restored, nextId } = restoredThree();
+    expect(restored.view.lines).toHaveLength(3);
+    const ctx = (now: number) => ({ selfActorId: ME, now, lineId: nextId });
+    const pending = reduceConversationView(restored.view, {
+      type: "conversation.utterance",
+      delivery: delivery({ speaker: NPC_A, utteranceId: "u12", content: "s2 的话" }),
+    }, ctx(1));
+    expect(pending.lines).toHaveLength(4); // 重放先产生一条临时行
+    const replayed = reduceConversationView(pending, {
+      type: "conversation.committed", sessionId: "s2", turn: 1, proposals: [], state: {} as never,
+    }, ctx(2));
+    expect(replayed.lines).toHaveLength(3); // 只移除这条临时行
+    expect(replayed.lines.map((line) => line.parts.map((p) => p.text).join(""))).toEqual([
+      "s0 的话", "s1 的话", "s2 的话",
+    ]);
+    expect(replayed.committedTurn).toBe(1);
+  });
+
+  it("重放更早轮次（同会话 turn7 已提交过）也不会多行", () => {
+    let id = 0;
+    const restored = restoredConversation([
+      { sessionId: "s0", turn: 7, seq: 10, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u7", content: "第七轮" })] },
+      { sessionId: "s0", turn: 8, seq: 11, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u8", content: "第八轮" })] },
+    ], { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    const ctx = (now: number) => ({ selfActorId: ME, now, lineId: () => (id += 1) });
+    const pending = reduceConversationView(restored.view, {
+      type: "conversation.utterance",
+      delivery: delivery({ speaker: NPC_A, utteranceId: "u7", content: "第七轮" }),
+    }, ctx(1));
+    const replayed = reduceConversationView(pending, {
+      type: "conversation.committed", sessionId: "s0", turn: 7, proposals: [], state: {} as never,
+    }, ctx(2));
+    expect(replayed.lines).toHaveLength(2);
+    expect(replayed.committedTurn).toBe(8); // 不因重放旧轮次倒退
+  });
+
+  it("恢复后收到 opened（快照丢失后重开会话）：保留已恢复历史、重置临时轮次；新会话同 ID 不合并", () => {
+    let id = 0;
+    const restored = restoredConversation([
+      { sessionId: "conv_1", turn: 1, seq: 10, deliveries: [delivery({ speaker: NPC_A, utteranceId: "same", content: "旧台词" })] },
+    ], { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    const opened = reduceConversationView(restored.view, {
+      type: "conversation.opened", sessionId: "conv_2", participants: [ME],
+    }, { selfActorId: ME, now: 0, lineId: () => (id += 1) });
+    expect(opened.lines).toHaveLength(1); // 旧台词不能因为 opened 消失
+    expect(opened.lines[0]!.parts.map((p) => p.text).join("")).toContain("旧台词");
+    expect(opened.sessionId).toBe("conv_2");
+    expect(opened.committedTurn).toBe(0); // 新会话的临时轮次从 0 起
+
+    // 快照丢失后新会话重号 conv_1、模型复用同一 utteranceId：不得与恢复行合并
+    const reused = { ...opened, sessionId: "conv_1" };
+    const live = reduceConversationView(reused, {
+      type: "conversation.utterance",
+      delivery: delivery({ speaker: NPC_A, utteranceId: "same", content: "新台词" }),
+    }, { selfActorId: ME, now: 1, lineId: () => (id += 1) });
+    expect(live.lines).toHaveLength(2);
+    const committed = reduceConversationView(live, {
+      type: "conversation.committed", sessionId: "conv_1", turn: 1, proposals: [], state: {} as never,
+    }, { selfActorId: ME, now: 2, lineId: () => (id += 1) });
+    expect(committed.lines).toHaveLength(2);
+  });
+});

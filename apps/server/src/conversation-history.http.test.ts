@@ -118,9 +118,10 @@ async function talk(f: Fixture, clientTurnId: string, payload: Record<string, un
   return sse(res.body);
 }
 
-async function history(f: Fixture, actorId = f.actorId): Promise<{ statusCode: number; body: string; json: () => Record<string, unknown> }> {
+async function history(f: Fixture, actorId = f.actorId, query = ""): Promise<{ statusCode: number; body: string; json: () => Record<string, unknown> }> {
+  const qs = query || `?actorId=${encodeURIComponent(actorId)}`;
   const res = await f.app.inject({
-    method: "GET", url: `/api/v1/rooms/${f.roomId}/conversation/history?actorId=${encodeURIComponent(actorId)}`, headers,
+    method: "GET", url: `/api/v1/rooms/${f.roomId}/conversation/history${qs}`, headers,
   });
   return { statusCode: res.statusCode, body: res.body, json: () => res.json() };
 }
@@ -361,6 +362,42 @@ describe("B1 刷新/重启后的 v2 历史恢复", () => {
       // 早期记录即使也在返回里，也不能挤掉最新一轮
       const lateRows = flat.filter((d) => String(d.content ?? "").includes("LATE-暗号"));
       expect(lateRows.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it("超过 5 万条稀疏非投递事件后仍能找到更早的可见记录（不重叠窗口从尾向前走）", async () => {
+    await withFixture(async (f) => {
+      const log = f.deps.store as unknown as {
+        load: (roomId: string) => Promise<number>;
+        append: (roomId: string, envs: Record<string, unknown>[]) => void | Promise<void>;
+      };
+      const appendFiller = async (count: number, label: string, seqStart: number): Promise<number> => {
+        const envs = Array.from({ length: count }, (_, i) => ({
+          v: 1, id: `filler_${label}_${i}`, roomId: f.roomId, seq: seqStart + i,
+          ts: Date.now(), actorId: f.actorId, type: "note.filler", payload: { label, i },
+        }));
+        await log.append(f.roomId, envs);
+        return log.load(f.roomId);
+      };
+
+      await inspect(f, "t1", "lib_stretcher");
+      f.plan.current = { [LIN]: { target: f.actorId, content: "稀疏回复" } };
+      await talk(f, "b1-sparse", { actorId: f.actorId, clientTurnId: "b1-sparse", utterance: { mode: "addressed", target: LIN, content: "SPARSE-暗号" } });
+      // 一条可见记录之后堆 55,000 条非投递事件（超过旧的 50,000 上限），再补几条尾部无关事件
+      const afterTurn = await log.load(f.roomId);
+      await appendFiller(5, "gap", afterTurn + 1);
+      const gapEnd = await log.load(f.roomId);
+      await appendFiller(55_000, "sparse", gapEnd + 1);
+      const finalSeq = await log.load(f.roomId);
+      expect(finalSeq).toBeGreaterThan(55_000);
+
+      const h = await history(f, undefined, "?limit=1");
+      expect(h.statusCode, h.body).toBe(200);
+      const body = h.json() as { turns: HistoryTurn[]; lastSeq: number };
+      const flat = turnsOf(body).flatMap((t) => t.deliveries);
+      expect(JSON.stringify(flat)).toContain("SPARSE-暗号");
+      expect(body.turns).toHaveLength(1);
+      expect(body.lastSeq).toBe(finalSeq);
     });
   });
 
