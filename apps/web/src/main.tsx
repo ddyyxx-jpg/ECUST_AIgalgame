@@ -4,6 +4,7 @@ import App from "./App.tsx";
 import "./style.css";
 import "./pixel-ui.css";
 import "./pixel-game.css";
+import "./ending-panel.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
