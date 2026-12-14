@@ -7,7 +7,7 @@ import Fastify from "fastify";
 import { tempDir } from "@galgame/testkit";
 import { createApp } from "./bootstrap.ts";
 import { registerRoutes } from "./routes.ts";
-import { AdminTokenGate } from "./admin-token.ts";
+import { AdminTokenGate } from "./admin/admin-token.ts";
 import type { ServerConfig } from "./config.ts";
 
 function testConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {

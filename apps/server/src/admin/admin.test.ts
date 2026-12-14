@@ -7,12 +7,12 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import Fastify from "fastify";
 import { tempDir } from "@galgame/testkit";
-import { createApp } from "./bootstrap.ts";
-import { registerRoutes } from "./routes.ts";
+import { createApp } from "../bootstrap.ts";
+import { registerRoutes } from "../routes.ts";
 import { registerAdminRoutes } from "./admin.routes.ts";
 import type { AdminDeps } from "./admin.routes.ts";
 import { AdminTokenGate } from "./admin-token.ts";
-import type { ServerConfig } from "./config.ts";
+import type { ServerConfig } from "../config.ts";
 
 const ORIGIN = { origin: "https://galgame.test" };
 const ADMIN = { "x-admin-token": "dev-admin" };

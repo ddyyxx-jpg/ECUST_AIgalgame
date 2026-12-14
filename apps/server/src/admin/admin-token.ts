@@ -5,7 +5,7 @@
  * 与 map.drafts.ts 的既有写法同口径；所有 admin-token 入口共用同一个实例。
  */
 import { createHash, timingSafeEqual } from "node:crypto";
-import { RateLimiter } from "./rate-limit.ts";
+import { RateLimiter } from "../rate-limit.ts";
 
 /** 空 token 一律不匹配（未配置 token ≠ 任意空头可通过） */
 export function tokenEquals(given: string, expected: string): boolean {
