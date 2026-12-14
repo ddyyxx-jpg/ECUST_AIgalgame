@@ -1229,6 +1229,9 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         try {
           const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
           const expectedSeq = await store.load?.(roomId);
+          if (expectedSeq === undefined) {
+            return { status: 503, body: { ok: false, code: "E_STORE_FAULT", retryable: true, message: "核对请求暂时无法受理，进度未推进；请稍后重试。" } };
+          }
           const state = await store.snapshot(roomId);
           const player = state.entities[playerOf(state, userId) ?? ""];
           if (!hasClosedStacks(player)) {
@@ -1281,20 +1284,20 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
           // 同 ID 异摘要 409、不调判定。pending 只表示“尚无终态”，不代表接受/拒绝。
           const existingPending = events.find((event) => event.type === "decision.pending" &&
             event.actorId === player.id && event.causedBy === causeId);
+          // D2：基准序号只取一次（本请求读取状态之前的 expectedSeq）。pending 与最终提交都用它做 CAS：
+          // 期间任何外部写入都会让 CAS 失败（E_SEQ_GAP），绝不再读“最新序号”把陈旧快照当最新。
+          let commitBase = expectedSeq;
           if (existingPending) {
             const parsedPending = VerifyPending.safeParse(existingPending.payload);
             if (!parsedPending.success || parsedPending.data.request !== request || parsedPending.data.digest !== digest) {
               return { status: 409, body: { ok: false, code: "E_PRECONDITION", message: "核对内容已变化，请使用新的请求 ID。" } };
             }
+            // 复用已有 pending：最终提交以本次初始基准做 CAS（无需新写 pending）
           } else {
-            const pendingSeq = await store.load?.(roomId);
-            if (pendingSeq === undefined) {
-              return { status: 503, body: { ok: false, code: "E_STORE_FAULT", retryable: true, message: "核对请求暂时无法受理，进度未推进；请稍后重试。" } };
-            }
             const marked = await arbiterRef.apply(roomId, [], {
-              v: 1, id: causeId, roomId, seq: pendingSeq + 1, ts: Date.now(), actorId: player.id,
+              v: 1, id: causeId, roomId, seq: expectedSeq + 1, ts: Date.now(), actorId: player.id,
               type: "tick", payload: { step: verifyBody.step, clientTurnId: verifyBody.clientTurnId },
-            }, { expectedSeq: pendingSeq, decisionPending: { operation: "verify", request, digest } });
+            }, { expectedSeq, decisionPending: { operation: "verify", request, digest } });
             if (!marked.ok) {
               const code = marked.error?.code ?? "E_PRECONDITION";
               return { status: code === "E_STORE_FAULT" ? 503 : 409, body: {
@@ -1302,6 +1305,8 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
                 message: "核对请求暂时无法受理，进度未推进；请稍后重试。",
               } };
             }
+            // 只采用本次 marked 实际落库后的 seq 作为最终提交基准
+            commitBase = marked.seq;
           }
           const out = await verifyClosedStacks(state, player, verifyBody, { judge: deps.storyJudge });
           if (!out.ok) {
@@ -1312,15 +1317,13 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
           }
           {
             // pending 已推进 seq：最终提交必须用最新 seq，不能绕过并发冲突（取不到就显式失败）
-            const finalSeq = await store.load?.(roomId);
-            if (finalSeq === undefined) {
-              return { status: 503, body: { ok: false, code: "E_STORE_FAULT", retryable: true, message: "核对结果写入失败，进度未推进；请稍后重试。" } };
-            }
+            // 用本次请求的基准（或本次 pending 实际落库后的 seq）做 CAS；judge 期间的外部写入
+            // 会让这里返回 E_SEQ_GAP（409 retryable），不产生本次 receipt/业务事件。
             const result = await arbiterRef.apply(roomId, out.proposals ?? [], {
-              v: 1, id: causeId, roomId, seq: finalSeq + 1, ts: Date.now(), actorId: player.id,
+              v: 1, id: causeId, roomId, seq: commitBase + 1, ts: Date.now(), actorId: player.id,
               type: "tick", payload: { step: verifyBody.step, clientTurnId: verifyBody.clientTurnId },
             }, {
-              expectedSeq: finalSeq,
+              expectedSeq: commitBase,
               decisionReceipt: { operation: "verify", request, digest, accepted: out.accepted === true, facts: out.facts ?? [] },
             });
             if (!result.ok) {

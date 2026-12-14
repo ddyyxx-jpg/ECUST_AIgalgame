@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
  * D2 真实崩溃夹具（窗口②/③）：
- * - mode=before：judge 返回后、decision.recorded 落盘前退出（窗口③，pending 已落库）；
- * - mode=after：decision.recorded 已持久化、HTTP 响应写出前退出（窗口②硬故障）。
- * 都是真进程 exit(137)，不是普通异常。
+ * - before：judge 返回后、decision.recorded 落盘前 exit(137)（pending 已落库）；
+ * - after：decision.recorded 已持久化、HTTP 响应写出前 exit(137)。
+ * 两种模式都起真实 Fastify（127.0.0.1 随机端口）：
+ * - before 由子进程自己 inject 触发（父端只读 info）；
+ * - after 等待父端用 HTTP 发 verify，父端会看到连接在响应前断开。
  * 用法：node --import tsx scripts/d2-crash-child.ts <dataDir> <infoPath> <before|after> <accept|reject>
  */
 import { writeFile } from "node:fs/promises";
@@ -48,6 +50,7 @@ if (mode === "before") {
 } else {
   store.append = async (roomId: string, envs: unknown[]) => {
     const result = await originalAppend(roomId, envs);
+    // 回执已持久化；在 HTTP 响应写出前直接退出
     if (judgeDone && has(envs, "decision.recorded")) process.exit(137);
     return result;
   };
@@ -73,6 +76,11 @@ const payload = {
   text: "D2 工作证上写着周文英，她今晚在闭架库值班；闭架库只有两把钥匙，一把在她身上，一把在古籍部。",
   clientTurnId: "d2-child",
 };
-await writeFile(infoPath, JSON.stringify({ roomId, actorId, payload, mode, judgeMode }), "utf8");
-await app.inject({ method: "POST", url: `${path}/story/verify`, headers, payload });
-process.exit(0);
+const address = await app.listen({ port: 0, host: "127.0.0.1" });
+await writeFile(infoPath, JSON.stringify({ roomId, actorId, payload, mode, judgeMode, baseUrl: address }), "utf8");
+if (mode === "before") {
+  // 子进程自己触发；会在 decision.recorded 落盘前 exit(137)
+  await app.inject({ method: "POST", url: `${path}/story/verify`, headers, payload });
+  process.exit(0);
+}
+// after：等待父端真实 HTTP 请求；append 包装会在回执落盘后 exit(137)
