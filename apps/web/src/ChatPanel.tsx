@@ -35,6 +35,10 @@ import {
 import { StoryCommitRefreshGate, type StoryCommitSignal } from "./story-refresh.ts";
 import InvestigationHud from "./InvestigationHud.tsx";
 import { useInvestigation } from "./useInvestigation.ts";
+import {
+  beginPropInspect, createPropInspectState, dismissPropInspect, inspectablePropsAt,
+  propInspectContext, settlePropInspect, syncPropInspectContext, type PropInspectState,
+} from "./prop-inspect.ts";
 import { shouldClearDraft, type DraftSnapshot } from "./story-verify.ts";
 import { CLOSED_STACKS_SCENARIO, type EndingChoice } from "./story-api.ts";
 import EndingPanel from "./EndingPanel.tsx";
@@ -207,6 +211,18 @@ export default function ChatPanel({
   const investigation = useInvestigation(roomId, actorId, isInvestigation);
   const commitGate = useRef(new StoryCommitRefreshGate());
   const dockBusy = busy || investigation.pending;
+  // 道具检查：本地反馈只跟随当前房间/角色/室内/步骤/位置；换场即失效。
+  const [inspectFeedback, setInspectFeedback] = useState<PropInspectState>(createPropInspectState);
+  const inspectContext = propInspectContext({
+    roomId, actorId, interiorId: inside, step: investigation.view?.step ?? null, locId: pos?.locId ?? null,
+  });
+  const inspectView = syncPropInspectContext(inspectFeedback, inspectContext);
+  const inspectRef = useRef(inspectView);
+  inspectRef.current = inspectView;
+  const inspectContextRef = useRef(inspectContext);
+  inspectContextRef.current = inspectContext;
+  const inspectBusyRef = useRef(dockBusy);
+  inspectBusyRef.current = dockBusy;
   const logRef = useRef<HTMLDivElement | null>(null);
   // 完成回调必须读“回调发生时”的真实草稿，不能读点击闭包里的旧值。
   const inputRef = useRef(input);
@@ -258,6 +274,50 @@ export default function ChatPanel({
   useEffect(() => {
     if (!investigation.view?.current) setVerifyMode(false);
   }, [investigation.view?.current]);
+  // 把换场后的清空真正写回状态：否则离开再回到同一室内，旧发现会按相同上下文复活。
+  useEffect(() => {
+    const next = syncPropInspectContext(inspectRef.current, inspectContext);
+    inspectRef.current = next;
+    setInspectFeedback(next);
+  }, [inspectContext]);
+
+  function inspectProp(propId: string): void {
+    // 读 ref 而不是渲染闭包：同一帧内的第二次点击也拿得到"已经在途"的状态。
+    const started = beginPropInspect(inspectRef.current, inspectContextRef.current, propId, inspectBusyRef.current);
+    const request = started.request;
+    if (!request) {
+      if (started.state !== inspectRef.current) {
+        inspectRef.current = started.state;
+        setInspectFeedback(started.state);
+      }
+      return;
+    }
+    inspectRef.current = started.state;
+    setInspectFeedback(started.state);
+    void investigation.inspect(propId).then((outcome) => {
+      // 旧场景的响应按请求号/上下文丢弃；当前场景的结果才落到本地提示。
+      const next = settlePropInspect(
+        inspectRef.current,
+        request,
+        {
+          ok: outcome.status === "ok",
+          facts: outcome.status === "ok" ? outcome.facts : undefined,
+          error: outcome.status === "failed" ? outcome.error : undefined,
+          skipped: outcome.status === "skipped",
+        },
+        inspectContextRef.current,
+      );
+      inspectRef.current = next;
+      setInspectFeedback(next);
+    });
+  }
+
+  function dismissInspect(): void {
+    const next = dismissPropInspect(inspectRef.current, inspectContextRef.current);
+    inspectRef.current = next;
+    setInspectFeedback(next);
+  }
+
   // 是否"跟着最新一条走"：玩家往上翻历史时不打扰，回到底部附近后自动恢复跟随
   const stickRef = useRef(true);
   /**
@@ -676,7 +736,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   }, [candidates, state, overlayOpen, talking, talkingName, onPick, activateCandidate]);
 
   return (
-    <div className="world-page">
+    <div className={investigation.view?.current?.props.length ? "world-page has-scene-props" : "world-page"}>
 
       <div className="world-shell">
         {insideInterior ? (
@@ -690,8 +750,10 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             onTalk={talkTo}
             onExit={() => setInside(null)}
             onNearbyChange={setNearby}
-            props={investigation.view?.current?.props.filter((prop) => prop.locId === inside)}
-            onInspect={(propId) => void investigation.inspect(propId)}
+            props={inspectablePropsAt(investigation.view?.current?.props, inside)}
+            onInspect={inspectProp}
+            inspectFeedback={inspectView}
+            onDismissInspect={dismissInspect}
           />
         ) : (
           <CampusMap
