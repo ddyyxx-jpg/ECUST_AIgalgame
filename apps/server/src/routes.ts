@@ -49,6 +49,12 @@ const VerifyReceipt = z.object({
   operation: z.literal("verify"), request: z.string(), digest: z.string(),
   accepted: z.boolean(), facts: z.array(z.string()),
 });
+/**
+ * 旧档兼容：只有这些「业务进度事件」能证明旧版 verify 真被接受并推进过。
+ * 内部事件（decision.*、未来可能的 pending/unconfirmed 标记）不能当成 accepted，
+ * 否则未确认记录会被误判为剧情已接受。
+ */
+const PROGRESS_EVENT_TYPES = new Set(["attr.changed", "plot.upserted", "memory.written"]);
 import { verifyClosedStacks, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
@@ -1240,7 +1246,10 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             }, unknownPlaceholders(state, deps.appearance)) };
           }
           // 兼容只有已接受事件的旧档。新记录由上面的角色与摘要校验处理。
-          if (events.some((event) => event.causedBy === causeId) &&
+          // 只认**业务进度事件**（旧版接受路径会写 memory.write/attr.changed/plot.upserted）；
+          // 内部/未确认性质的事件（decision.*、未来可能新增的 pending 标记）不能当成 accepted。
+          // 未确认记录必须落空，交给下面的判定路径，而不是伪造成功。
+          if (events.some((event) => event.causedBy === causeId && PROGRESS_EVENT_TYPES.has(event.type)) &&
               !events.some((event) => event.type === "decision.recorded" && event.causedBy === causeId)) {
             return { status: 200, body: maskNamesDeep({
               ok: true, accepted: true, replay: true,
