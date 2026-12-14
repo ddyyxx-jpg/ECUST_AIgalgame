@@ -239,6 +239,26 @@ export class DefaultArbiter {
           causedBy: cause.id, type: "decision.recorded", payload: structuredClone(opts.decisionReceipt),
         });
       }
+      // D2：判定尝试尚无终态时，先原子记一条 pending（空提案批次也可），再调用外部判定。
+      // receipt 存在时不再追加 pending；pending 只是“未收口”的诊断痕迹，不代表接受/拒绝。
+      if (!opts.decisionReceipt && opts.decisionPending) {
+        const seq = seqBefore + sim.events.length + 1;
+        sim.events.push({
+          v: 1, id: `pending_${seq}`, roomId, seq, ts: this.now(), actorId: cause.actorId,
+          causedBy: cause.id, type: "decision.pending", payload: structuredClone(opts.decisionPending),
+        });
+      }
+      // B1：会话宿主把本轮**已投递**的逐收件者记录与提案同批追加，供刷新/重启后按已提交事件
+      // 重建玩家可见台词。事件不广播（broadcast:false），玩家出口只按 to 过滤出本人那份。
+      // 位置在提交标记之前、提案事件之后：失败批次不会留下"已投递"的假证据。
+      if (opts.deliveryRecords && opts.deliveryRecords.length > 0) {
+        const seq = seqBefore + sim.events.length + 1;
+        sim.events.push({
+          v: 1, id: `delivery_${seq}`, roomId, seq, ts: this.now(), actorId: cause.actorId,
+          causedBy: cause.id, type: "delivery.recorded",
+          payload: { sessionId: opts.deliveryRecords[0]!.sessionId, turn: opts.deliveryRecords[0]!.turn, deliveries: structuredClone(opts.deliveryRecords.map(({ sessionId: _s, turn: _t, ...rest }) => rest)) },
+        });
+      }
       // 提交标记必须是这批事件的最后一条：它的 seq 即本回合 committedSeq。
       // 只有本批成功落盘时才带标记，失败批次不会留下"已提交"的假证据。
       if (opts.commitEvidence && sim.events.length > 0) {

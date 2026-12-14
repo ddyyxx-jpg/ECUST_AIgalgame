@@ -589,11 +589,14 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
         if (loaded.reason !== "missing") {
           console.warn(`[conversation] 房间 ${roomId} 会话快照不可用（${loaded.reason}），已降级为新会话`);
         }
+        // B1：快照缺失/损坏时，下次为该房新开会话将从已提交 delivery.recorded 补回上一段近期对话。
+        conversation.markMissingSnapshot(roomId);
         continue;
       }
       const restored = conversation.restoreSessions(loaded.snapshot, roomId);
       if (restored.degraded) {
         console.warn(`[conversation] 房间 ${roomId} 会话快照恢复降级（${restored.reason ?? "未知原因"}），已按空会话启动`);
+        conversation.markMissingSnapshot(roomId);
       }
     } catch (e) {
       // 快照是投影，坏档不该拖垮启动；缺失/坏档/版本不符都走「新会话 + 旧 closed」降级

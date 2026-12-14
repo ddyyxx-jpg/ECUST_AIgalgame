@@ -10,6 +10,7 @@ import {
   linesFromView,
   pendingLinesFor,
   reduceConversationView,
+  restoredConversation,
   viewerParts,
 } from "./conversation-view.ts";
 import type { ConversationView, ReduceCtx } from "./conversation-view.ts";
@@ -297,5 +298,216 @@ describe("pendingLinesFor（乐观玩家行）", () => {
     expect(pendingLinesFor(view, me, "你好啊", undefined, { sinceLineIndex: view.lines.length })).toEqual([
       { kind: "player", text: "你好啊" },
     ]);
+  });
+});
+
+describe("B1 刷新/重启：用已提交投递重建 v2 历史", () => {
+  it("按 seq 顺序铺出玩家自己与 NPC 的台词；同一 utteranceId 只出行一次（重放/分片不重复）", () => {
+    let seq = 0;
+    const turns = [
+      {
+        turn: 1,
+        deliveries: [
+          delivery({ to: ME, speaker: ME, utteranceId: "u1", channels: ["content"], content: "我说的话" }),
+          delivery({ to: ME, speaker: NPC, utteranceId: "u2", channels: ["content"], content: "林雨的回答", target: ME }),
+        ],
+      },
+      {
+        turn: 2,
+        deliveries: [
+          delivery({ to: ME, speaker: ME, utteranceId: "u3", channels: ["content"], content: "第二句" }),
+          // 同一条投递在恢复流里重复到达：按 utteranceId 去重，不重复出行
+          delivery({ to: ME, speaker: ME, utteranceId: "u3", channels: ["content"], content: "第二句" }),
+        ],
+      },
+    ];
+    const restored = restoredConversation(turns, {
+      selfActorId: ME,
+      nameOf: (id) => (id === NPC ? "林雨" : id),
+      nextLineId: () => (seq += 1),
+    });
+    expect(restored.lines.map((line) => line.kind)).toEqual(["player", "npc", "player"]);
+    expect(restored.lines[0]!.text).toBe("我说的话");
+    expect(restored.lines[1]!.text).toContain("林雨的回答");
+    expect(restored.lines[2]!.text).toBe("第二句");
+    expect(restored.view.committedTurn).toBe(2);
+  });
+
+  it("没有历史时为空；通知通道不冒充台词（旁听提示按系统行铺）", () => {
+    const empty = restoredConversation([], {
+      selfActorId: ME,
+      nameOf: (id) => id,
+      nextLineId: () => 1,
+    });
+    expect(empty.lines).toEqual([]);
+    expect(empty.view.committedTurn).toBe(0);
+
+    let id = 0;
+    const noticeOnly = restoredConversation([
+      { turn: 1, deliveries: [delivery({ to: ME, speaker: NPC, utteranceId: "n1", channels: ["notice"], content: undefined, action: undefined, notice: "这句话是对你说的" })] },
+    ], { selfActorId: ME, nameOf: (id2) => id2, nextLineId: () => (id += 1) });
+    expect(noticeOnly.lines).toEqual([{ id: noticeOnly.lines[0]!.id, kind: "system", text: "这句话是对你说的" }]);
+  });
+});
+
+describe("B1 定向返修：重复 utteranceId 必须按会话/轮次/说话人区分", () => {
+  const NPC_A = "npc_a";
+  const NPC_B = "npc_b";
+
+  it("三个不同会话、均 turn=1、同 utteranceId：三条台词各自独立，不被冠错名字", () => {
+    let id = 0;
+    const turns = [
+      { sessionId: "conv_1", turn: 1, seq: 10, deliveries: [delivery({ speaker: NPC_A, utteranceId: "dup", content: "同一句" })] },
+      { sessionId: "conv_2", turn: 1, seq: 20, deliveries: [delivery({ speaker: NPC_B, utteranceId: "dup", content: "第二人说的话" })] },
+      { sessionId: "conv_3", turn: 1, seq: 30, deliveries: [delivery({ speaker: NPC_A, utteranceId: "dup", content: "同一句" })] },
+    ];
+    const restored = restoredConversation(turns, {
+      selfActorId: ME,
+      nameOf: (npc) => (npc === NPC_A ? "甲" : npc === NPC_B ? "乙" : npc),
+      nextLineId: () => (id += 1),
+    });
+    expect(restored.lines).toHaveLength(3);
+    // NPC 台词会带「说话人：」前缀（渲染规则），关键是三句各自独立、第二句不能冠成甲
+    expect(restored.lines.map((line) => line.text)).toEqual(["甲：同一句", "乙：第二人说的话", "甲：同一句"]);
+    expect(restored.lines[1]!.text).not.toContain("甲");
+    expect(restored.view.sessionId).toBe("conv_3");
+  });
+
+  it("会话 id 因快照丢失重号时（同会话/同轮/同 speaker/同 utteranceId）仍按事件 seq 区分", () => {
+    let id = 0;
+    const turns = [
+      // 快照丢失后新会话又从 conv_1、turn=1 开始，模型 fallback 也复用同一个 utteranceId
+      { sessionId: "conv_1", turn: 1, seq: 100, deliveries: [delivery({ speaker: NPC_A, utteranceId: "utt_npc_fallback_0", content: "旧会话的话" })] },
+      { sessionId: "conv_1", turn: 1, seq: 900, deliveries: [delivery({ speaker: NPC_A, utteranceId: "utt_npc_fallback_0", content: "新会话的话" })] },
+    ];
+    const restored = restoredConversation(turns, { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    expect(restored.lines).toHaveLength(2);
+    expect(restored.lines.map((line) => line.text)).toEqual(["npc_a：旧会话的话", "npc_a：新会话的话"]);
+  });
+
+  it("同一会话/同一轮/同一说话人的同一 utteranceId 分片仍然合并；重放不新增行", () => {
+    let id = 0;
+    const turn = {
+      sessionId: "conv_1",
+      turn: 2,
+      deliveries: [
+        delivery({ speaker: NPC_A, utteranceId: "same", channels: ["content"], content: "半句", action: undefined }),
+        delivery({ speaker: NPC_A, utteranceId: "same", channels: ["action"], content: undefined, action: "抬手" }),
+      ],
+    };
+    const once = restoredConversation([turn, turn], { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    // 分片合并成一条会话行（content + action 两段），整批重放也不加行
+    expect(once.view.lines).toHaveLength(1);
+    expect(once.view.lines[0]!.parts).toHaveLength(2);
+    expect(once.lines.map((line) => line.text).join("|")).toContain("半句");
+    expect(once.lines.map((line) => line.text).join("|")).toContain("抬手");
+  });
+
+  it("恢复后继续新对话归到下一轮；重放已提交轮次不重复出行", () => {
+    let id = 0;
+    const restored = restoredConversation([
+      { sessionId: "conv_1", turn: 1, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u1", content: "旧台词" })] },
+    ], { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    expect(restored.view.committedTurn).toBe(1);
+    expect(restored.view.lines).toHaveLength(1);
+    const ctx = (now: number) => ({ selfActorId: ME, now, lineId: () => (id += 1) });
+    // 重放已提交的第 1 轮：先来一条 utterance（被标成 turn=2），再 committed(turn=1) → 超前那条丢掉
+    const speculative = reduceConversationView(restored.view, {
+      type: "conversation.utterance",
+      delivery: delivery({ speaker: NPC_A, utteranceId: "u1", content: "旧台词" }),
+    }, ctx(2));
+    expect(speculative.lines).toHaveLength(2);
+    const replayed = reduceConversationView(speculative, {
+      type: "conversation.committed", sessionId: "conv_1", turn: 1, proposals: [], state: {} as never,
+    }, ctx(3));
+    expect(replayed.lines).toHaveLength(1);
+    expect(replayed.committedTurn).toBe(1);
+    // 继续新对话：实时投递不带显式 turn，落到 committedTurn + 1 且沿用会话
+    const live = reduceConversationView(replayed, {
+      type: "conversation.utterance",
+      delivery: delivery({ speaker: NPC_B, utteranceId: "u2", content: "新台词" }),
+    }, ctx(4));
+    expect(live.lines).toHaveLength(2);
+    expect(live.lines[1]!.turn).toBe(2);
+    expect(live.lines[1]!.sessionId).toBe("conv_1");
+    expect(live.lines[1]!.parts.map((part) => part.text).join("")).toContain("新台词");
+  });
+});
+
+describe("B1 二次返修：重放只清本次流临时行、opened 保留已恢复历史", () => {
+  const NPC_A = "npc_a";
+  const NPC_B = "npc_b";
+
+  function restoredThree() {
+    let id = 0;
+    const restored = restoredConversation([
+      { sessionId: "s0", turn: 7, seq: 10, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u10", content: "s0 的话" })] },
+      { sessionId: "s1", turn: 1, seq: 11, deliveries: [delivery({ speaker: NPC_B, utteranceId: "u11", content: "s1 的话" })] },
+      { sessionId: "s2", turn: 1, seq: 12, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u12", content: "s2 的话" })] },
+    ], { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    return { restored, nextId: () => (id += 1) };
+  }
+
+  it("重放 s2 的 utterance + committed(turn=1)：只丢本次临时行，s0/turn7 等已提交记录不消失", () => {
+    const { restored, nextId } = restoredThree();
+    expect(restored.view.lines).toHaveLength(3);
+    const ctx = (now: number) => ({ selfActorId: ME, now, lineId: nextId });
+    const pending = reduceConversationView(restored.view, {
+      type: "conversation.utterance",
+      delivery: delivery({ speaker: NPC_A, utteranceId: "u12", content: "s2 的话" }),
+    }, ctx(1));
+    expect(pending.lines).toHaveLength(4); // 重放先产生一条临时行
+    const replayed = reduceConversationView(pending, {
+      type: "conversation.committed", sessionId: "s2", turn: 1, proposals: [], state: {} as never,
+    }, ctx(2));
+    expect(replayed.lines).toHaveLength(3); // 只移除这条临时行
+    expect(replayed.lines.map((line) => line.parts.map((p) => p.text).join(""))).toEqual([
+      "s0 的话", "s1 的话", "s2 的话",
+    ]);
+    expect(replayed.committedTurn).toBe(1);
+  });
+
+  it("重放更早轮次（同会话 turn7 已提交过）也不会多行", () => {
+    let id = 0;
+    const restored = restoredConversation([
+      { sessionId: "s0", turn: 7, seq: 10, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u7", content: "第七轮" })] },
+      { sessionId: "s0", turn: 8, seq: 11, deliveries: [delivery({ speaker: NPC_A, utteranceId: "u8", content: "第八轮" })] },
+    ], { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    const ctx = (now: number) => ({ selfActorId: ME, now, lineId: () => (id += 1) });
+    const pending = reduceConversationView(restored.view, {
+      type: "conversation.utterance",
+      delivery: delivery({ speaker: NPC_A, utteranceId: "u7", content: "第七轮" }),
+    }, ctx(1));
+    const replayed = reduceConversationView(pending, {
+      type: "conversation.committed", sessionId: "s0", turn: 7, proposals: [], state: {} as never,
+    }, ctx(2));
+    expect(replayed.lines).toHaveLength(2);
+    expect(replayed.committedTurn).toBe(8); // 不因重放旧轮次倒退
+  });
+
+  it("恢复后收到 opened（快照丢失后重开会话）：保留已恢复历史、重置临时轮次；新会话同 ID 不合并", () => {
+    let id = 0;
+    const restored = restoredConversation([
+      { sessionId: "conv_1", turn: 1, seq: 10, deliveries: [delivery({ speaker: NPC_A, utteranceId: "same", content: "旧台词" })] },
+    ], { selfActorId: ME, nameOf: (npc) => npc, nextLineId: () => (id += 1) });
+    const opened = reduceConversationView(restored.view, {
+      type: "conversation.opened", sessionId: "conv_2", participants: [ME],
+    }, { selfActorId: ME, now: 0, lineId: () => (id += 1) });
+    expect(opened.lines).toHaveLength(1); // 旧台词不能因为 opened 消失
+    expect(opened.lines[0]!.parts.map((p) => p.text).join("")).toContain("旧台词");
+    expect(opened.sessionId).toBe("conv_2");
+    expect(opened.committedTurn).toBe(0); // 新会话的临时轮次从 0 起
+
+    // 快照丢失后新会话重号 conv_1、模型复用同一 utteranceId：不得与恢复行合并
+    const reused = { ...opened, sessionId: "conv_1" };
+    const live = reduceConversationView(reused, {
+      type: "conversation.utterance",
+      delivery: delivery({ speaker: NPC_A, utteranceId: "same", content: "新台词" }),
+    }, { selfActorId: ME, now: 1, lineId: () => (id += 1) });
+    expect(live.lines).toHaveLength(2);
+    const committed = reduceConversationView(live, {
+      type: "conversation.committed", sessionId: "conv_1", turn: 1, proposals: [], state: {} as never,
+    }, { selfActorId: ME, now: 2, lineId: () => (id += 1) });
+    expect(committed.lines).toHaveLength(2);
   });
 });

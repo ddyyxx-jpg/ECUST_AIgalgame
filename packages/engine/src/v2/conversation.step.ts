@@ -8,7 +8,7 @@ import { isRoomSyncFault } from "../store-write.ts";
 import type { ArbiterApplyResult } from "../arbiter.ts";
 import type {
   ActorId, AttrExpectation, ConversationEvent, ConversationSessionV2, ConversationTurnInput,
-  Delivery, Envelope, Id, MemoryHit, NpcOutcome, Proposal, Utterance, WorldState,
+  Delivery, DeliveryRecord, Envelope, Id, MemoryHit, NpcOutcome, Proposal, Utterance, WorldState,
 } from "../../../shared/src/index.ts";
 import { deliver, validateUtterance } from "./delivery.ts";
 import { shouldWake, type SceneManager } from "./scene.ts";
@@ -23,6 +23,13 @@ export interface StoreRetry {
   cause: Envelope;
   expectedSeq: number;
   expectAttrs: AttrExpectation[];
+  /** B1：落盘重试也要把同一批逐收件者投递记录补上，否则重试成功后历史缺这一轮 */
+  deliveryRecords?: DeliveryRecord[];
+}
+
+/** 本轮已投递记录（B1）：turn 取即将提交的回合号，与提案同批落库 */
+function deliveryRecordsFor(s: ConversationSessionV2, fresh: readonly Delivery[]): DeliveryRecord[] {
+  return fresh.map((delivery) => ({ sessionId: s.id, turn: s.turn + 1, ...delivery }));
 }
 
 export class StoreFlushError extends Error {
@@ -55,9 +62,30 @@ interface Round {
  * 用 WeakMap 挂 session：会话被宿主淘汰时条目自动回收，不污染冻结契约。
  */
 const recentBySession = new WeakMap<ConversationSessionV2, Round[]>();
+/**
+ * 提示词里的轮次编号展示偏移（B1）：快照缺失后从已提交投递恢复近期对话时，
+ * 会话仍从 turn 0 起（不继承旧额度），但历史轮次要接在恢复内容后面编号，避免与新回合重号。
+ * 只影响提示词里的「第N轮」编号；会话 turn / maxTurns 额度不受影响。
+ */
+const roundOffsets = new WeakMap<ConversationSessionV2, number>();
+
+export function setRoundOffset(s: ConversationSessionV2, offset: number): void {
+  if (Number.isFinite(offset) && offset > 0) roundOffsets.set(s, offset);
+}
+
+export function roundOffsetOf(s: ConversationSessionV2): number {
+  return roundOffsets.get(s) ?? 0;
+}
+
+/** 会话 turn（额度口径）→ 提示词轮次编号（展示口径） */
+export function displayTurn(s: ConversationSessionV2, turn: number): number {
+  return turn + roundOffsetOf(s);
+}
 
 export function rememberRecent(s: ConversationSessionV2, turn: number, fresh: readonly Delivery[]): void {
-  if (!fresh.length || turn > s.turn) return;
+  // turn 是**展示口径**（会话 turn + 恢复偏移），可能大于当前会话 turn（快照缺失后恢复的历史段）；
+  // 这里只按轮次去重，不拿 s.turn 当上界，否则恢复的历史轮次会被整段丢弃。
+  if (!fresh.length || !Number.isFinite(turn) || turn < 1) return;
   const rounds = recentBySession.get(s) ?? [];
   if (rounds.some((r) => r.turn === turn)) return;
   // 每个接收者各自保留最近 K 个有投递的回合，私信不能挤掉其他人的历史。
@@ -454,7 +482,8 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<boolean>
     out.push(await ctx.commit(s, applied, ctx.outcomes));
     s.lastLocId = ctx.state.room.scene.locId;
   };
-  if (!ctx.proposals.length) {
+  const records = deliveryRecordsFor(s, ctx.fresh);
+  if (!ctx.proposals.length && records.length === 0) {
     await finish({ ok: true, mode: "atomic", seq: seq + 1, stateAfter: ctx.state, applied: [], rejected: [], events: [] });
     return true;
   }
@@ -462,12 +491,15 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<boolean>
   // 若期间被别的提交改过（后台 tick / 另一请求）→ 整批 E_PRECONDITION，不叠加旧值 delta。
   const applied = await arbiter.apply(s.roomId, ctx.proposals, cause, {
     expectedSeq: seq, captureState: true, expectAttrs: expectAttrsFor(ctx.state, ctx.proposals),
+    // B1：逐收件者投递记录与提案同批追加；提案为空（纯投递回合）也要留记录
+    ...(records.length ? { deliveryRecords: records } : {}),
   });
   if (!applied.ok) {
     // ③ 写盘失败是暂时故障：必须走 retryable 分支，绝不能进 seen 缓存
     if (applied.error?.code === "E_STORE_FAULT") {
       throw new StoreFlushError(s.roomId, applied, deps.policy.messages.storeFlushFailed, {
         ops: ctx.proposals, cause, expectedSeq: seq, expectAttrs: expectAttrsFor(ctx.state, ctx.proposals),
+        ...(records.length ? { deliveryRecords: records } : {}),
       }, ctx.fresh, ctx.outcomes);
     }
     out.push({
@@ -538,7 +570,7 @@ export async function runStep(
   restorePhase(ctx, player.utterance, listening);
   const decisions = await decideStep(ctx, player.utterance);
   await auditStep(ctx, decisions, player.utterance);
-  if (await commitStep(ctx, player.utterance)) rememberRecent(s, s.turn, ctx.fresh);
+  if (await commitStep(ctx, player.utterance)) rememberRecent(s, displayTurn(s, s.turn), ctx.fresh);
 }
 
 export type { Id };

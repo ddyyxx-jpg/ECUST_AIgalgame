@@ -26,6 +26,7 @@ import type { AdminLog } from "./admin-log.ts";
 import { RoomBusyError, type RoomActivity } from "./room-activity.ts";
 import { makeRoomExists } from "./room-exists.ts";
 import { isSafeRoomId } from "../../../packages/engine/src/store.ts";
+import type { EventLog } from "../../../packages/engine/src/store.ts";
 import { clampLimit } from "./limit.ts";
 import { isRoomSyncFault, StoreCommitUnknownError } from "../../../packages/engine/src/store-write.ts";
 import { EMPTY_SCENARIOS } from "./scenarios.ts";
@@ -48,7 +49,17 @@ const VerifyReceipt = z.object({
   operation: z.literal("verify"), request: z.string(), digest: z.string(),
   accepted: z.boolean(), facts: z.array(z.string()),
 });
-import { verifyClosedStacks, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+/**
+ * 旧档兼容：只有这些「业务进度事件」能证明旧版 verify 真被接受并推进过。
+ * 内部事件（decision.*、未来可能的 pending/unconfirmed 标记）不能当成 accepted，
+ * 否则未确认记录会被误判为剧情已接受。
+ */
+const PROGRESS_EVENT_TYPES = new Set(["attr.changed", "plot.upserted", "memory.written"]);
+/** D2：判定尝试尚无终态的内部标记（只含摘要，不含原文/密钥） */
+const VerifyPending = z.object({
+  operation: z.literal("verify"), request: z.string(), digest: z.string(),
+});
+import { verifyClosedStacks, verifyPrecondition, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
 import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
@@ -988,6 +999,63 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       return reply.code(200).send({ ok: true, v2: true });
     });
 
+    /**
+     * B1：刷新/重启后恢复玩家可见的 v2 台词。只从**已提交事件**（`delivery.recorded`）重建，
+     * 不读会话快照：提交成功后快照写失败/丢失也能恢复。
+     * - 只回 `to === 本房玩家` 的投递（发件/收件/旁听各看各的，不串人）；
+     * - 按 seq 顺序、每轮一条记录；未认识 NPC 真名照旧脱敏；
+     * - 没有记录的旧房间返回空数组，不猜私语。
+     */
+    app.get("/api/v1/rooms/:roomId/conversation/history", async (req, reply) => {
+      const { roomId } = req.params as { roomId: string };
+      if (!(await roomGate(roomId, reply))) return reply;
+      const q = req.query as { actorId?: string; limit?: string };
+      const access = await guardRoom(req, reply, deps, roomId, userIdOf, q.actorId ? { actorId: q.actorId } : {});
+      if (!access) return reply;
+      const snapshot = await deps.store.snapshot(roomId);
+      const viewer = playerOf(snapshot, access.userId);
+      if (!viewer) return reply.code(403).send({ ok: false, code: "E_FORBIDDEN", message: "当前账号在本房间没有玩家角色" });
+      const limit = clampLimit(q.limit, 100, 40);
+      const placeholders = unknownPlaceholders(snapshot, deps.appearance);
+      // 从日志**尾部**取最近 limit 轮（不能从头扫：日志超过页数上限就会返回早期事件、lastSeq 也错）。
+      // EventLog.load 给出最新 seq；窗口从一个较小值开始向前扩（翻倍），取够轮数或到日志开头为止；
+      // 单次窗口有上限，且每轮都只读当前窗口（不无界累计所有分片）。
+      const log = deps.store as EventLog;
+      const lastSeq = await log.load(roomId);
+      const collect = (events: readonly Envelope[]) => {
+        const out: { sessionId: string; turn: number; seq: number; deliveries: Record<string, unknown>[] }[] = [];
+        for (const env of events) {
+          if (env.type !== "delivery.recorded") continue;
+          const payload = env.payload as { sessionId?: unknown; turn?: unknown; deliveries?: unknown };
+          if (typeof payload.sessionId !== "string" || typeof payload.turn !== "number" || !Array.isArray(payload.deliveries)) continue;
+          const mine = payload.deliveries.filter((entry) => (entry as { to?: unknown }).to === viewer);
+          if (mine.length === 0) continue;
+          out.push({
+            sessionId: payload.sessionId,
+            turn: payload.turn,
+            // 事件 seq 是持久且单调的轮次身份：会话 id 在快照丢失后会从 conv_1 重新开始，不能只靠它去重
+            seq: env.seq,
+            deliveries: maskNamesDeep(mine, placeholders) as Record<string, unknown>[],
+          });
+        }
+        return out;
+      };
+      const MAX_PAGE = 2000;
+      // 从日志尾按**不重叠**的有界窗口向前走：每窗读一段，凑够 limit 轮或到日志起点就停。
+      // 不能像旧实现那样「从一个起点开始加倍扩窗再整段重读」——稀疏记录超过上限就会返回空、
+      // 也避免反复累计同一批分片。注意 store.events 内部仍是 O(事件数) 过滤，窗数随距离增长。
+      let cursorEnd = lastSeq; // 含
+      let turns: { sessionId: string; turn: number; seq: number; deliveries: Record<string, unknown>[] }[] = [];
+      while (cursorEnd >= 1 && turns.length < limit) {
+        const from = Math.max(1, cursorEnd - MAX_PAGE + 1);
+        const chunk = log.eventsBetween(roomId, from, cursorEnd + 1);
+        const windowTurns = collect(chunk);
+        if (windowTurns.length > 0) turns = [...windowTurns, ...turns];
+        cursorEnd = from - 1;
+      }
+      return { ok: true, actorId: viewer, turns: turns.slice(-limit), lastSeq };
+    });
+
     // 前端 demo 的说话类型选择器（方案 A）：从引擎已加载的模式表读出 id/label 与"需要目标/动作/是否纯动作"。
     // 与探测端点同口径（roomGate + guardRoom），不让非成员借它确认房间存在；纯读数据，不改任何状态。
     app.get("/api/v1/rooms/:roomId/conversation/modes", async (req, reply) => {
@@ -1161,6 +1229,9 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         try {
           const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
           const expectedSeq = await store.load?.(roomId);
+          if (expectedSeq === undefined) {
+            return { status: 503, body: { ok: false, code: "E_STORE_FAULT", retryable: true, message: "核对请求暂时无法受理，进度未推进；请稍后重试。" } };
+          }
           const state = await store.snapshot(roomId);
           const player = state.entities[playerOf(state, userId) ?? ""];
           if (!hasClosedStacks(player)) {
@@ -1182,7 +1253,10 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             }, unknownPlaceholders(state, deps.appearance)) };
           }
           // 兼容只有已接受事件的旧档。新记录由上面的角色与摘要校验处理。
-          if (events.some((event) => event.causedBy === causeId) &&
+          // 只认**业务进度事件**（旧版接受路径会写 memory.write/attr.changed/plot.upserted）；
+          // 内部/未确认性质的事件（decision.*、未来可能新增的 pending 标记）不能当成 accepted。
+          // 未确认记录必须落空，交给下面的判定路径，而不是伪造成功。
+          if (events.some((event) => event.causedBy === causeId && event.actorId === player.id && PROGRESS_EVENT_TYPES.has(event.type)) &&
               !events.some((event) => event.type === "decision.recorded" && event.causedBy === causeId)) {
             return { status: 200, body: maskNamesDeep({
               ok: true, accepted: true, replay: true,
@@ -1196,6 +1270,44 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
               message: "核对服务未配置，暂时无法判定；可以继续聊天。",
             } };
           }
+          // D2：真正调用判定前先做与 verifyClosedStacks 相同的纯前置校验（无效请求不落 pending、
+          // 不调外部服务）；校验通过后再写 pending。
+          const precondition = verifyPrecondition(state, player, verifyBody, { judge: deps.storyJudge });
+          if (precondition) {
+            const status = precondition.code === "E_JEV_TIMEOUT" ? 504 : precondition.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
+            return { status, body: {
+              ok: false, code: precondition.code, retryable: precondition.retryable === true, message: precondition.message,
+            } };
+          }
+          // D2：真正调用判定前先原子落一条 pending（空提案 + expectedSeq）。
+          // 持久化失败禁止调外部服务；同 ID 重试复用已有 pending（不重复写）；
+          // 同 ID 异摘要 409、不调判定。pending 只表示“尚无终态”，不代表接受/拒绝。
+          const existingPending = events.find((event) => event.type === "decision.pending" &&
+            event.actorId === player.id && event.causedBy === causeId);
+          // D2：基准序号只取一次（本请求读取状态之前的 expectedSeq）。pending 与最终提交都用它做 CAS：
+          // 期间任何外部写入都会让 CAS 失败（E_SEQ_GAP），绝不再读“最新序号”把陈旧快照当最新。
+          let commitBase = expectedSeq;
+          if (existingPending) {
+            const parsedPending = VerifyPending.safeParse(existingPending.payload);
+            if (!parsedPending.success || parsedPending.data.request !== request || parsedPending.data.digest !== digest) {
+              return { status: 409, body: { ok: false, code: "E_PRECONDITION", message: "核对内容已变化，请使用新的请求 ID。" } };
+            }
+            // 复用已有 pending：最终提交以本次初始基准做 CAS（无需新写 pending）
+          } else {
+            const marked = await arbiterRef.apply(roomId, [], {
+              v: 1, id: causeId, roomId, seq: expectedSeq + 1, ts: Date.now(), actorId: player.id,
+              type: "tick", payload: { step: verifyBody.step, clientTurnId: verifyBody.clientTurnId },
+            }, { expectedSeq, decisionPending: { operation: "verify", request, digest } });
+            if (!marked.ok) {
+              const code = marked.error?.code ?? "E_PRECONDITION";
+              return { status: code === "E_STORE_FAULT" ? 503 : 409, body: {
+                ok: false, code, retryable: code !== "E_PRECONDITION",
+                message: "核对请求暂时无法受理，进度未推进；请稍后重试。",
+              } };
+            }
+            // 只采用本次 marked 实际落库后的 seq 作为最终提交基准
+            commitBase = marked.seq;
+          }
           const out = await verifyClosedStacks(state, player, verifyBody, { judge: deps.storyJudge });
           if (!out.ok) {
             const status = out.code === "E_JEV_TIMEOUT" ? 504 : out.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
@@ -1204,12 +1316,13 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             } };
           }
           {
-            const seq = expectedSeq ?? 0;
+            // 用本次请求的基准（或本次 pending 实际落库后的 seq）做 CAS；judge 期间的外部写入
+            // 会让这里返回 E_SEQ_GAP（409 retryable），不产生本次 receipt/业务事件。
             const result = await arbiterRef.apply(roomId, out.proposals ?? [], {
-              v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+              v: 1, id: causeId, roomId, seq: commitBase + 1, ts: Date.now(), actorId: player.id,
               type: "tick", payload: { step: verifyBody.step, clientTurnId: verifyBody.clientTurnId },
             }, {
-              expectedSeq,
+              expectedSeq: commitBase,
               decisionReceipt: { operation: "verify", request, digest, accepted: out.accepted === true, facts: out.facts ?? [] },
             });
             if (!result.ok) {

@@ -159,6 +159,14 @@ it.each([0, 1, 2, 3])("《闭架》经真实 HTTP/FileStore 完成十五步并�
     const final = await view();
     expect(final).toMatchObject({ completed: 15, current: null });
     expect(final.journal).toHaveLength(16);
+    // C1 结案相位：事实仍按角色选择——刑警保留法医结论、林静保留钥匙去向，旧判断不复活、不互串。
+    const endedState = await deps.store.snapshot(roomId);
+    const baiEnd = knowledgeDiagnostics(endedState, "npc_closed_bai")!;
+    expect(baiEnd.text).toContain("后脑被从后上方一击，几秒内失去意识");
+    expect(baiEnd.text).not.toContain("法医结论尚未正式核对");
+    const linEnd = knowledgeDiagnostics(endedState, "npc_closed_lin")!;
+    expect(linEnd.text).toContain("周文英今晚值班。闭架库只有两把钥匙，一把在她身上，一把在古籍部。");
+    expect(linEnd.text).not.toContain("后脑被从后上方一击，几秒内失去意识");
     const route = (await get()).json<{ route: string }>().route;
     expect(route).toBe(String(ending + 1));
     const afterPoints = (await deps.store.snapshot(roomId)).entities[actorId]?.attrs.action_points;

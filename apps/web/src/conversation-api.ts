@@ -9,12 +9,36 @@
  * runConversationUtterance 走规范端点 POST /conversation 提交完整 utterance（mode/target/content/action）。
  * 旧的 runConversationTurn（兼容别名）保留，老流程零回归。
  */
-import type { ConversationEvent } from "../../../packages/shared/src/contract/v2.ts";
+import type { ConversationEvent, Delivery } from "../../../packages/shared/src/contract/v2.ts";
 import { apiFetch, jsonHeaders } from "./http.ts";
 import { parseSsePart, splitSseBuffer } from "./sse.ts";
 
 export function conversationProbePath(roomId: string): string {
   return `/api/v1/rooms/${encodeURIComponent(roomId)}/conversation`;
+}
+
+export function conversationHistoryPath(roomId: string): string {
+  return `/api/v1/rooms/${encodeURIComponent(roomId)}/conversation/history`;
+}
+
+/** 一轮历史投递（服务端已按收件者过滤，只含本人那份）。 */
+export interface ConversationHistoryTurn {
+  sessionId: string;
+  turn: number;
+  /** 该轮 `delivery.recorded` 的事件 seq：持久且单调，作为恢复行的稳定身份（会话 id 快照丢失后会重号） */
+  seq?: number;
+  deliveries: Delivery[];
+}
+
+/**
+ * B1：刷新/重启后拉玩家可见的 v2 历史。只从已提交事件重建（不读会话快照），
+ * 失败时返回空数组（不阻塞进房、也不猜私语）。
+ */
+export async function fetchConversationHistory(roomId: string, signal?: AbortSignal): Promise<ConversationHistoryTurn[]> {
+  const res = await apiFetch(conversationHistoryPath(roomId), { signal });
+  if (!res.ok) return [];
+  const body = (await res.json()) as { turns?: unknown };
+  return Array.isArray(body.turns) ? (body.turns as ConversationHistoryTurn[]) : [];
 }
 
 export function conversationTurnPath(roomId: string): string {

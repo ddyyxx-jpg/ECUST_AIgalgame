@@ -90,6 +90,8 @@ const sessionSchema = z.object({
   lastLocId: z.string().optional(),
   visibility: z.enum(["private", "scene", "public"]),
   recent: z.array(recentRoundSchema).optional(),
+  /** B1：提示词轮次编号偏移（快照缺失后恢复近期对话用）；旧档没有 = 0 */
+  roundOffset: z.number().int().nonnegative().optional(),
 });
 
 /**

@@ -43,10 +43,11 @@ import { npcLocIdFromLinks, targetStillInScene } from "./npc-presence.ts";
 import { phaseLabel } from "./ui.ts";
 import type { Line, LineKind } from "./ui.ts";
 import type { ConversationEvent } from "../../../packages/shared/src/contract/v2.ts";
-import { convModeAfterProbe, detectConversation, fetchUtteranceModes, runConversationAuto, runConversationTurn, runConversationUtterance } from "./conversation-api.ts";
+import { convModeAfterProbe, detectConversation, fetchConversationHistory, fetchUtteranceModes, runConversationAuto, runConversationTurn, runConversationUtterance } from "./conversation-api.ts";
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
-import { DEFAULT_LISTEN_TIMEOUT_MS, initialConversationView, isListeningExpired, linesFromView, pendingLinesFor, reduceConversationView } from "./conversation-view.ts";
+import { DEFAULT_LISTEN_TIMEOUT_MS, initialConversationView, isListeningExpired, linesFromView, pendingLinesFor, reduceConversationView, restoredConversation } from "./conversation-view.ts";
 import type { ConversationView } from "./conversation-view.ts";
+import { decideAutoVerify, expectedUtteranceId, initialTurnTrace, reduceTurnTrace, type AutoVerifyHandler } from "./turn-trace.ts";
 import DebugPanel from "./DebugPanel.tsx";
 import { cachedDebugToken, clearDebugToken, unlockDebug } from "./debug-api.ts";
 
@@ -157,6 +158,14 @@ export default function App() {
   const lastTurn = useRef<{ text: string; target: { id: string; name: string } | null; utterance?: UtteranceDraft; auto?: boolean } | null>(null);
   /** 断流前已收到的叙事/facts：核对到 committed 后只补历史里的差集，避免重复刷屏 */
   const pendingTurn = useRef<{ clientTurnId: string; narrative: string; facts: string[] } | null>(null);
+  /**
+   * 自动核对入口：useInvestigation 在 ChatPanel 里，App 只在「回合成功结算」这一个点调用它，
+   * 正常发送与断线重试共用同一条成功路径（P1-2）。
+   */
+  const autoVerifyRef = useRef<AutoVerifyHandler | undefined>(undefined);
+  const registerAutoVerify = useCallback((handler: AutoVerifyHandler | undefined) => {
+    autoVerifyRef.current = handler;
+  }, []);
   /** 全屏地图层：点对话页左上角的小地图打开 */
   const [mapOpen, setMapOpen] = useState(false);
   /** 室内渲染标记：切 tab 会卸载 ChatPanel，必须放在 App 才不会丢（否则回来像被传送到楼外） */
@@ -495,6 +504,25 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
         // 成功进房 = 已同步（复审 P2）：否则 lastSyncAt 停在 0，刚进房就切后台 6s 回来
         // 会被判成「很久没同步」而立即全量重拉。
         resyncRef.current?.markSynced();
+        // B1：刷新/重启续玩——用已提交的投递记录重建玩家可见的 v2 台词（不读会话快照、不猜私语）。
+        // 同标签页内重进房时本地 convLines 还在（local.convLines），此时跳过，避免重复铺一遍。
+        if (convLinesRef.current.length === 0) {
+          void fetchConversationHistory(id, token.signal).then((turns) => {
+            if (!current() || turns.length === 0 || convLinesRef.current.length > 0) return;
+            const restored = restoredConversation(turns, {
+              selfActorId: loaded.resolvedActorId,
+              nameOf: (actorId) => loaded.snapshot.entities[actorId]?.name ?? actorId,
+              nextLineId: () => ++lineId,
+            });
+            convView.current = restored.view;
+            convLinesRef.current = restored.lines;
+            tw2Ref.current?.reset();
+            setConvLines(restored.lines);
+            setTypedConv(restored.lines);
+          }).catch(() => {
+            // 历史恢复失败不阻塞进房：本轮从新对话继续（不猜内容、不丢存档）
+          });
+        }
         // v2 服务端（issue #89）探测：404/405 明确非 v2 才切 v1；网络抖动/5xx（null）
         // 保持 restore 出来的模式，避免把 v2 房间误打回 v1（PR #126 三轮必做 1）。
         // 探测放在 UI 呈现之后，不阻塞进房；切房/登出由 current() 拦掉。
@@ -811,17 +839,19 @@ const token = scopeRef.current.current();
       const clientTurnId = reuseId ?? `${Date.now()}_${++turnSeq.current}`;
 
       let committed = false;
-      let delivered = false;
+      // 回合事实：只认稳定 ID 与投递关系（正文会被脱敏，不能拿来比对）。
+      let trace = initialTurnTrace();
       const apply = (ev: ConversationEvent) => {
         if (!current()) return;
+        trace = reduceTurnTrace(trace, ev, actorId);
         if (ev.type === "conversation.committed") {
           committed = true;
           setState(ev.state);
           setStateRev((v) => v + 1);
         }
-        // 引擎把玩家自己的 utterance 作为 delivery 投回来：真行已到，清掉乐观行
+        // 引擎把玩家自己的 utterance 作为 delivery 投回来：真行已到，清掉乐观行。
+        // 不比对正文：回显可能被按认识范围脱敏（P1-3）。
         if (ev.type === "conversation.utterance" && ev.delivery.to === actorId && ev.delivery.speaker === actorId) {
-          delivered = ev.delivery.content === utterance?.content;
           setPendingLines([]);
         }
         convView.current = reduceConversationView(convView.current, ev, {
@@ -874,7 +904,19 @@ const token = scopeRef.current.current();
             targetNpc?.id,
           );
         }
-        if (current() && committed && delivered) return clientTurnId;
+        if (!current()) return;
+        // 统一成功路径（正常发送 / 同 ID 断流重试都走到这里）：
+        // 只有 committed 才算落库；是否自动核对由 decideAutoVerify 按「目标 NPC 真回复且玩家收到」判定。
+        // expectedId 是服务端按 clientTurnId 派生的本轮回显 ID（routes.ts:741/1028），
+        // 用来钉死「本轮」而不是流里出现的别的玩家回显（定向复审反例 1/2）。
+        if (committed) {
+          const expectedId = expectedUtteranceId(clientTurnId);
+          const decision = decideAutoVerify(trace, actorId, utterance, expectedId);
+          if (decision.autoVerify && utterance) {
+            autoVerifyRef.current?.(utterance, clientTurnId, decision.utteranceId ?? expectedId);
+          }
+          return clientTurnId;
+        }
       } catch (e) {
         if (!current() || token.signal.aborted) return;
         if (isUnauthorized(e)) {
@@ -1353,6 +1395,7 @@ await runTurn(
             onRest={() => void restPhase()}
             v2Modes={convMode === "v2" ? v2Modes : undefined}
             onSendUtterance={convMode === "v2" ? sendV2Utterance : undefined}
+            onRegisterAutoVerify={convMode === "v2" ? registerAutoVerify : undefined}
             onAutoRound={convMode === "v2" ? autoRound : undefined}
             pendingLines={pendingLines}
             inside={insideSceneId}

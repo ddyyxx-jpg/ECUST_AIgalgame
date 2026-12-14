@@ -27,7 +27,8 @@ import { conversationSnapshotSchema, readCommittedRound, type ConversationSnapsh
 import type { SceneManager } from "./scene.ts";
 import type { NpcAgent } from "./npc-agent.ts";
 import type { ConversationAudit } from "./audit.ts";
-import { StoreFlushError, rememberRecent, snapshotRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import { StoreFlushError, displayTurn, rememberRecent, roundOffsetOf, setRoundOffset, snapshotRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import { readRecentRounds } from "./conversation.recent.ts";
 
 export interface ConversationDeps {
   store: EventLog;
@@ -80,6 +81,14 @@ export class ConversationHostV2 implements ConversationTurnV2 {
   /** 房间级串行：LLM 等待期间不能让第二个 run 用同一份 seq 提交（PR#51 二审 F） */
   private readonly chains = new Map<RoomId, Promise<void>>();
   private nextId = 0;
+  /**
+   * B1：会话快照写失败/落后/缺失时，重启后首次请求从已提交 delivery.recorded 补近期上下文。
+   * - recentCheck：从快照恢复出来的会话（首次请求时核对日志是否有更新轮次）
+   * - openRecovery：启动时快照缺失/损坏的房间（首次打开的新会话要沿用上一段近期对话）
+   * 每项只消费一次，保证不每轮扫日志。
+   */
+  private readonly recentCheck = new Set<Id>();
+  private readonly openRecovery = new Set<RoomId>();
 
   constructor(private readonly deps: ConversationDeps) {}
 
@@ -162,7 +171,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
   exportSessions(roomId?: RoomId): ConversationSnapshot {
     const sessions = [...this.sessions.values()]
       .filter((s) => !roomId || s.roomId === roomId)
-      .map((s) => ({ ...structuredClone(s), recent: snapshotRecent(s) }));
+      .map((s) => ({ ...structuredClone(s), recent: snapshotRecent(s), roundOffset: roundOffsetOf(s) }));
     // #123 P1-1：幂等缓存与会话一起持久化，否则重启后同 clientTurnId 会生成新回合且不计费。
     // 按房间导出时只带该房间会话的 key，避免跨房串缓存。
     const exportedIds = new Set(sessions.map((s) => s.id));
@@ -194,14 +203,17 @@ export class ConversationHostV2 implements ConversationTurnV2 {
     const restored: string[] = [];
     const legacy = new Set<Id>();
     let mismatched = false;
-    for (const { recent, ...s } of parsed.data.sessions) {
+    for (const { recent, roundOffset, ...s } of parsed.data.sessions) {
       // 显式校验：传入 roomId 时，会话的 roomId 必须与之完全一致，否则视为错档（#106）
       if (roomId && s.roomId !== roomId) { mismatched = true; continue; }
       if (this.sessions.has(s.id)) continue;
       if (s.turn >= s.maxTurns) s.status = "closed";
       this.sessions.set(s.id, s);
+      setRoundOffset(s, roundOffset ?? 0);
       if (!recent) legacy.add(s.id);
       else for (const r of recent) rememberRecent(s, r.turn, r.deliveries);
+      // B1：恢复出来的会话在首次请求时核对日志是否有快照之后的新轮次（快照写失败/落后）
+      this.recentCheck.add(s.id);
       const n = Number(s.id.replace(/^conv_/, ""));
       if (Number.isFinite(n) && n > this.nextId) this.nextId = n;
       restored.push(s.id);
@@ -240,6 +252,56 @@ export class ConversationHostV2 implements ConversationTurnV2 {
   hasCommittedByRoom(roomId: RoomId, actorId: string, clientTurnId: string): boolean {
     const s = this.getByRoom(roomId);
     return s ? this.hasCommitted(s.id, actorId, clientTurnId) : false;
+  }
+
+  /**
+   * B1：启动时某房间的会话快照缺失/损坏 → 下次为该房间新开会话时，从已提交事件补回上一段近期对话。
+   * 只影响该房间，且每项只消费一次（不每轮扫日志）。
+   */
+  markMissingSnapshot(roomId: RoomId): void {
+    this.openRecovery.add(roomId);
+  }
+
+  /**
+   * B1：快照投影缺失/落后时用**已提交投递**补近期上下文（每位收件者最近 6 轮）。
+   * - 新会话（turn=0 且启动时该房快照缺失）：只恢复近期对话，**不继承旧 turn 额度**：
+   *   会话 turn 仍从 0 起（旧会话即使 maxTurns 已满也不会复活、新会话额度从头算），
+   *   提示词轮次编号用一个展示偏移接在恢复内容之后；
+   * - 快照恢复的会话：只补日志里比快照更新的轮次（同会话真实发生的提交，额度照常累计；
+   *   若补到 maxTurns 则按既有语义关闭，不复活）。
+   * 投递自带逐收件者 channels，私语正文只到收件人、旁听只有可见的 action/notice，不会串人。
+   */
+  private async ensureRecentContext(s: ConversationSessionV2): Promise<void> {
+    const adopt = s.turn === 0 && this.openRecovery.has(s.roomId);
+    const check = this.recentCheck.has(s.id);
+    if (!adopt && !check) return;
+    this.recentCheck.delete(s.id);
+    if (adopt) this.openRecovery.delete(s.roomId);
+    try {
+      const rounds = await readRecentRounds(this.deps.store, s.roomId, adopt ? {} : { sessionId: s.id });
+      if (!rounds.length) return;
+      const maxLogTurn = rounds[rounds.length - 1]!.turn;
+      if (adopt) {
+        // 不继承旧额度：turn 保持 0；历史轮次只做提示词展示（偏移 = 恢复段最大 turn）
+        setRoundOffset(s, maxLogTurn);
+        for (const round of rounds) rememberRecent(s, round.turn, round.deliveries);
+        s.lastLocId = this.deps.store.state(s.roomId).room.scene.locId;
+        return;
+      }
+      const offset = roundOffsetOf(s);
+      const maxExistingDisplay = snapshotRecent(s).reduce((max, round) => Math.max(max, round.turn), 0);
+      const maxExistingQuota = Math.max(0, maxExistingDisplay - offset);
+      if (maxLogTurn > s.turn) s.turn = maxLogTurn;
+      for (const round of rounds) {
+        if (round.turn > maxExistingQuota) rememberRecent(s, round.turn + offset, round.deliveries);
+      }
+      // 补上的轮次已把额度用满 → 按既有语义关掉，不能复活已结束的会话
+      if (s.turn >= s.maxTurns) s.status = "closed";
+    } catch {
+      // 兜底恢复失败不阻断本轮；把待检查标记放回去，下次请求再试
+      if (adopt) this.openRecovery.add(s.roomId);
+      else this.recentCheck.add(s.id);
+    }
   }
 
   /** 插话超时恢复；返回被恢复的会话 id（保留旧签名供 server tick 使用） */
@@ -298,6 +360,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       if (pending.retry) {
         applied = await this.deps.arbiter.apply(pending.roomId, pending.retry.ops, pending.retry.cause, {
           expectedSeq: pending.retry.expectedSeq, captureState: true, expectAttrs: pending.retry.expectAttrs,
+          ...(pending.retry.deliveryRecords?.length ? { deliveryRecords: pending.retry.deliveryRecords } : {}),
         });
         if (!applied.ok) {
           const retryable = applied.error?.code === "E_STORE_FAULT";
@@ -330,10 +393,19 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       const all = [...pending.out, done];
       // 落盘重试成功后也要记账，否则同一轮 auto 会被重复放行
       if (pending.auto) pending.s.autoRounds = (pending.s.autoRounds ?? 0) + 1;
-      rememberRecent(pending.s, pending.s.turn, pending.fresh);
+      rememberRecent(pending.s, displayTurn(pending.s, pending.s.turn), pending.fresh);
       this.remember(key, all);
       this.pendingFlush.delete(key);
       return all;
+    }
+
+    // B1：快照写失败/落后/缺失时，重启后首次请求从已提交投递补近期上下文（每会话一次，不每轮扫日志）
+    await this.ensureRecentContext(s);
+    // 兜底恢复可能把落后快照补到 maxTurns（或发现该会话早已结束）：必须在预算/模型/写入之前终止，
+    // 否则会以 turn+1 继续提交、把已关闭会话复活。已知幂等重放在上面的 seen 缓存已提前返回。
+    const statusAfterRecovery: ConversationSessionV2["status"] = s.status;
+    if (statusAfterRecovery !== "open" || s.turn >= s.maxTurns) {
+      return [{ type: "conversation.error", sessionId, code: "E_DIALOGUE_NOT_FOUND", message: this.deps.policy.messages.sessionNotFound }];
     }
 
     // 放在幂等命中、会话校验与落盘重试之后：重放/重试旧回合不应清空另一个 host 正在用的波次预算
