@@ -364,6 +364,13 @@ export interface ApplyOptions {
   /** 只供服务端提交确定判定，空提案亦可留存拒绝结果。 */
   decisionReceipt?: { operation: string; request: string; digest: string; accepted: boolean; facts: string[] };
   /**
+   * 只供服务端：在调用外部判定**之前**原子落一条“判定尝试尚无终态”的内部标记
+   * （`decision.pending`，与空提案同批）。持久化失败时调用方不得调外部服务。
+   * pending 只表示尝试未收口，可由用户再次同 ID 同输入请求重新判定；收到 receipt 后不再追加。
+   * payload 只含操作名 + 请求/输入摘要哈希，不含原文与密钥；玩家出口一律过滤。
+   */
+  decisionPending?: { operation: string; request: string; digest: string };
+  /**
    * 只供服务端会话宿主：本轮**已经投递**给各收件者的最小记录，与提案同批追加为
    * `delivery.recorded` 事件（B1：刷新/重启后按已提交事件重建玩家可见的 v2 台词）。
    * 记录的是投递结果本身（已过审核、已按收件者裁剪），不是原始模型输出；

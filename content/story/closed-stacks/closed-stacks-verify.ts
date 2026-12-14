@@ -186,12 +186,17 @@ function proposeAccepted(
  * 显式核对。调用方必须先做房间鉴权与房间锁；本函数只负责剧情语义与提案。
  * 任何一处证据/在场/可见性不合法都在调用 Jev 之前返回，避免白烧一次判定。
  */
-export async function verifyClosedStacks(
+/**
+ * 调用外部判定前的纯前置校验（鉴定、步骤、地点、在场、证据齐全、服务可用）。
+ * 通过返回 undefined；不通过返回与 verifyClosedStacks 相同的失败结构。
+ * 服务端用它在写 `decision.pending` 之前先拒绝无效请求（不落 pending、不调判定）。
+ */
+export function verifyPrecondition(
   state: Readonly<WorldState>,
   player: Entity,
   input: { step: string; target?: string; text: string },
   deps: VerifyDeps,
-): Promise<VerifyResult> {
+): VerifyResult | undefined {
   if (!hasClosedStacks(player)) return fail("E_PRECONDITION", "这个房间没有《闭架》调查。", false);
   const { step, index, ending } = closedProgress(player);
   const task = closedTasks[index];
@@ -224,6 +229,20 @@ export async function verifyClosedStacks(
     }
   }
   if (!deps.judge) return fail("E_JEV_UNAVAILABLE", "核对服务未配置，暂时无法判定；可以继续聊天。", true);
+  return undefined;
+}
+
+export async function verifyClosedStacks(
+  state: Readonly<WorldState>,
+  player: Entity,
+  input: { step: string; target?: string; text: string },
+  deps: VerifyDeps,
+): Promise<VerifyResult> {
+  const precondition = verifyPrecondition(state, player, input, deps);
+  if (precondition) return precondition;
+  const { index } = closedProgress(player);
+  const task = closedTasks[index]!;
+  const held = heldEvidence(player);
 
   const evidence = task.requires.map((evidenceId) => {
     const entry = closedEvidence.get(evidenceId)!;
@@ -240,7 +259,8 @@ export async function verifyClosedStacks(
   const background = [task.clue, task.detail].filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
   let answers: Record<string, unknown>;
   try {
-    const decision = await deps.judge.decide(
+    const judge = deps.judge!; // verifyPrecondition 已确认存在
+    const decision = await judge.decide(
       buildContext(task, target, input.text, evidence, background, knownEvidence),
       buildVerifyQuestions(task, taskNumber, target?.name),
     );

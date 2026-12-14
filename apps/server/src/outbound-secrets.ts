@@ -47,7 +47,7 @@ function visibleMemory(env: Envelope, viewer: string | undefined): boolean {
 
 /** 单条事件裁剪：plot 事件剥 GM 字段，私忆按 owner 过滤；其余事件原样返回 */
 export function projectEventForPlayer(env: Envelope, viewer?: string): Envelope | undefined {
-  if (env.type === "decision.recorded") return undefined;
+  if (env.type === "decision.recorded" || env.type === "decision.pending") return undefined;
   // B1：会话投递记录只给收件者本人那一份；匿名/非收件者整条丢掉，避免从 /events 串人。
   if (env.type === "delivery.recorded") {
     const payload = env.payload as { deliveries?: unknown };

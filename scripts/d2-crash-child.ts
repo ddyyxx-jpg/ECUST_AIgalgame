@@ -1,13 +1,10 @@
 #!/usr/bin/env node
 /**
- * D2 窗口③ 的真实崩溃夹具：模型已返回、尚未落盘时进程被杀。
- *
- * 真实 createApp + 真实 FileStore；judge 返回 accept 后立刻置崩溃标志，
- * 下一次 `store.append`（即 Arbiter 落盘那一批）直接 exit(137)——不是抛普通异常，
- * 是真正的进程退出，模拟「判定调用完成、本地提交前崩溃」。
- *
- * 用法：node --import tsx scripts/d2-crash-child.ts <dataDir> <infoPath>
- * 输出：<infoPath> 写入 { roomId, actorId, payload } 供父进程恢复后重试。
+ * D2 真实崩溃夹具（窗口②/③）：
+ * - mode=before：judge 返回后、decision.recorded 落盘前退出（窗口③，pending 已落库）；
+ * - mode=after：decision.recorded 已持久化、HTTP 响应写出前退出（窗口②硬故障）。
+ * 都是真进程 exit(137)，不是普通异常。
+ * 用法：node --import tsx scripts/d2-crash-child.ts <dataDir> <infoPath> <before|after> <accept|reject>
  */
 import { writeFile } from "node:fs/promises";
 import Fastify from "fastify";
@@ -17,6 +14,8 @@ import { closedStacks } from "../content/story/closed-stacks/closed-stacks-data.
 
 const dataDir = process.argv[2]!;
 const infoPath = process.argv[3]!;
+const mode = (process.argv[4] ?? "before") as "before" | "after";
+const judgeMode = (process.argv[5] ?? "accept") as "accept" | "reject";
 const headers = { origin: "https://galgame.test", "x-user-id": "u_d2" };
 
 const deps = await createApp({
@@ -25,24 +24,34 @@ const deps = await createApp({
   llm: { baseUrl: "", model: "mock", apiKey: "", timeoutMs: 1000 },
   audit: { baseUrl: "", model: "", apiKey: "", timeoutMs: 1000 },
 });
-let crashNextAppend = false;
+let judgeDone = false;
 deps.storyJudge = {
   async decide() {
-    // 判定已经完成（外部调用发生过），紧接着的落盘会“崩溃”
-    crashNextAppend = true;
+    judgeDone = true;
+    if (judgeMode === "reject") {
+      return { answers: { verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 1, grounded: 1 } };
+    }
     return { answers: { verdict: { choice: "accept", probabilities: { accept: 0.99 } }, complete: 1, grounded: 1 } };
   },
 };
 const store = deps.store as unknown as {
-  append: (roomId: string, envs: unknown[]) => unknown;
+  append: (roomId: string, envs: unknown[]) => unknown | Promise<unknown>;
 };
 const originalAppend = store.append.bind(store);
-store.append = (roomId: string, envs: unknown[]) => {
-  if (crashNextAppend && Array.isArray(envs) && envs.some((env) => (env as { type?: string }).type === "decision.recorded")) {
-    process.exit(137);
-  }
-  return originalAppend(roomId, envs);
-};
+const has = (envs: unknown[], type: string) =>
+  Array.isArray(envs) && envs.some((env) => (env as { type?: string }).type === type);
+if (mode === "before") {
+  store.append = (roomId: string, envs: unknown[]) => {
+    if (judgeDone && has(envs, "decision.recorded")) process.exit(137);
+    return originalAppend(roomId, envs);
+  };
+} else {
+  store.append = async (roomId: string, envs: unknown[]) => {
+    const result = await originalAppend(roomId, envs);
+    if (judgeDone && has(envs, "decision.recorded")) process.exit(137);
+    return result;
+  };
+}
 
 const app = Fastify();
 registerRoutes(app, deps);
@@ -61,11 +70,9 @@ if (inspected.statusCode !== 200) throw new Error(inspected.body);
 const payload = {
   step: "t1",
   target: "npc_closed_lin",
-  text: "D2-CRASH 工作证上写着周文英，她今晚在闭架库值班；闭架库只有两把钥匙，一把在她身上，一把在古籍部。",
-  clientTurnId: "d2-window3",
+  text: "D2 工作证上写着周文英，她今晚在闭架库值班；闭架库只有两把钥匙，一把在她身上，一把在古籍部。",
+  clientTurnId: "d2-child",
 };
-await writeFile(infoPath, JSON.stringify({ roomId, actorId, payload }), "utf8");
-// 这一请求会在 judge 返回后、Arbiter 落盘时被杀
+await writeFile(infoPath, JSON.stringify({ roomId, actorId, payload, mode, judgeMode }), "utf8");
 await app.inject({ method: "POST", url: `${path}/story/verify`, headers, payload });
-// 不应到这里
 process.exit(0);

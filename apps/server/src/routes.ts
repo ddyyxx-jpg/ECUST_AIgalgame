@@ -55,7 +55,11 @@ const VerifyReceipt = z.object({
  * 否则未确认记录会被误判为剧情已接受。
  */
 const PROGRESS_EVENT_TYPES = new Set(["attr.changed", "plot.upserted", "memory.written"]);
-import { verifyClosedStacks, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+/** D2：判定尝试尚无终态的内部标记（只含摘要，不含原文/密钥） */
+const VerifyPending = z.object({
+  operation: z.literal("verify"), request: z.string(), digest: z.string(),
+});
+import { verifyClosedStacks, verifyPrecondition, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
 import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
@@ -1249,7 +1253,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
           // 只认**业务进度事件**（旧版接受路径会写 memory.write/attr.changed/plot.upserted）；
           // 内部/未确认性质的事件（decision.*、未来可能新增的 pending 标记）不能当成 accepted。
           // 未确认记录必须落空，交给下面的判定路径，而不是伪造成功。
-          if (events.some((event) => event.causedBy === causeId && PROGRESS_EVENT_TYPES.has(event.type)) &&
+          if (events.some((event) => event.causedBy === causeId && event.actorId === player.id && PROGRESS_EVENT_TYPES.has(event.type)) &&
               !events.some((event) => event.type === "decision.recorded" && event.causedBy === causeId)) {
             return { status: 200, body: maskNamesDeep({
               ok: true, accepted: true, replay: true,
@@ -1263,6 +1267,42 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
               message: "核对服务未配置，暂时无法判定；可以继续聊天。",
             } };
           }
+          // D2：真正调用判定前先做与 verifyClosedStacks 相同的纯前置校验（无效请求不落 pending、
+          // 不调外部服务）；校验通过后再写 pending。
+          const precondition = verifyPrecondition(state, player, verifyBody, { judge: deps.storyJudge });
+          if (precondition) {
+            const status = precondition.code === "E_JEV_TIMEOUT" ? 504 : precondition.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
+            return { status, body: {
+              ok: false, code: precondition.code, retryable: precondition.retryable === true, message: precondition.message,
+            } };
+          }
+          // D2：真正调用判定前先原子落一条 pending（空提案 + expectedSeq）。
+          // 持久化失败禁止调外部服务；同 ID 重试复用已有 pending（不重复写）；
+          // 同 ID 异摘要 409、不调判定。pending 只表示“尚无终态”，不代表接受/拒绝。
+          const existingPending = events.find((event) => event.type === "decision.pending" &&
+            event.actorId === player.id && event.causedBy === causeId);
+          if (existingPending) {
+            const parsedPending = VerifyPending.safeParse(existingPending.payload);
+            if (!parsedPending.success || parsedPending.data.request !== request || parsedPending.data.digest !== digest) {
+              return { status: 409, body: { ok: false, code: "E_PRECONDITION", message: "核对内容已变化，请使用新的请求 ID。" } };
+            }
+          } else {
+            const pendingSeq = await store.load?.(roomId);
+            if (pendingSeq === undefined) {
+              return { status: 503, body: { ok: false, code: "E_STORE_FAULT", retryable: true, message: "核对请求暂时无法受理，进度未推进；请稍后重试。" } };
+            }
+            const marked = await arbiterRef.apply(roomId, [], {
+              v: 1, id: causeId, roomId, seq: pendingSeq + 1, ts: Date.now(), actorId: player.id,
+              type: "tick", payload: { step: verifyBody.step, clientTurnId: verifyBody.clientTurnId },
+            }, { expectedSeq: pendingSeq, decisionPending: { operation: "verify", request, digest } });
+            if (!marked.ok) {
+              const code = marked.error?.code ?? "E_PRECONDITION";
+              return { status: code === "E_STORE_FAULT" ? 503 : 409, body: {
+                ok: false, code, retryable: code !== "E_PRECONDITION",
+                message: "核对请求暂时无法受理，进度未推进；请稍后重试。",
+              } };
+            }
+          }
           const out = await verifyClosedStacks(state, player, verifyBody, { judge: deps.storyJudge });
           if (!out.ok) {
             const status = out.code === "E_JEV_TIMEOUT" ? 504 : out.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
@@ -1271,12 +1311,16 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             } };
           }
           {
-            const seq = expectedSeq ?? 0;
+            // pending 已推进 seq：最终提交必须用最新 seq，不能绕过并发冲突（取不到就显式失败）
+            const finalSeq = await store.load?.(roomId);
+            if (finalSeq === undefined) {
+              return { status: 503, body: { ok: false, code: "E_STORE_FAULT", retryable: true, message: "核对结果写入失败，进度未推进；请稍后重试。" } };
+            }
             const result = await arbiterRef.apply(roomId, out.proposals ?? [], {
-              v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+              v: 1, id: causeId, roomId, seq: finalSeq + 1, ts: Date.now(), actorId: player.id,
               type: "tick", payload: { step: verifyBody.step, clientTurnId: verifyBody.clientTurnId },
             }, {
-              expectedSeq,
+              expectedSeq: finalSeq,
               decisionReceipt: { operation: "verify", request, digest, accepted: out.accepted === true, facts: out.facts ?? [] },
             });
             if (!result.ok) {
