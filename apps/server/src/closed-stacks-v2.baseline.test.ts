@@ -16,7 +16,7 @@ import Fastify from "fastify";
 import type { FastifyInstance } from "fastify";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { LlmRequest, LlmResult } from "../../../packages/shared/src/contract/types.ts";
-import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import { closedStacks, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { createApp, type App } from "./bootstrap.ts";
 import type { ServerConfig } from "./config.ts";
 import { LlmSwitch } from "./llm-switch.ts";
@@ -494,4 +494,114 @@ describe("G0 基线②：t3 食堂同场、私语/公开投递、陈默核对与
       await rm(dataDir, { recursive: true, force: true });
     }
   }, 30_000);
+});
+
+/**
+ * C1 最小验证：用 tasks.json 明确给出的两条玩家核对结果（t1 钥匙去向 / t4 法医结论），
+ * 走真实 FileStore + HTTP/SSE + 生产 NpcAgent，捕获**实际发出去**的 prompt；
+ * 不断言模型台词、不预设答案，只断言授权事实按已提交事件/完成步骤出现，且其他角色不越权。
+ */
+describe("C1 事实视图：法医结论与钥匙去向按角色/证据状态/seq 选择", () => {
+  async function unlock(f: Fixture, step: string, propId: string | undefined, text: string, turnId: string): Promise<void> {
+    const task = closedTasks.find((entry) => entry.id === step)!;
+    await move(f, task.doneAtLoc);
+    if (propId) await inspect(f, step, propId);
+    const res = await verify(f, { step: step, target: task.doneOnTalk, text, clientTurnId: turnId });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().accepted, res.body).toBe(true);
+  }
+
+  it("核对前无结论；t1/t4 核对后各只有当事人拿到结论；重启不复活旧判断、玩家猜测保留归属", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "galgame-c1-facts-"));
+    let f: Fixture | undefined;
+    let fakeNow = Date.now();
+    const timeSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const advance = () => { fakeNow += 31_000; }; // 生产 TalkBudget 的 30s 最短回信间隔：只推进测试时钟，不绕过预算
+    try {
+      f = await boot(dataDir);
+      f.deps.storyJudge = acceptJudge();
+
+      // 核对前（刑警在场）：法医结论只能以“尚未核对”出现，不当成已确认事实。
+      await move(f, "loc_health");
+      advance();
+      const before = await talk(f, { actorId: f.actorId, clientTurnId: "c1-before", utterance: { mode: "broadcast", content: "门锁和钥匙对不上，法医怎么判断？" } });
+      expect(commitOf(before).turn).toBe(1);
+      const beforeCalls = f.calls.filter((c) => c.req.purpose === "conversation");
+      expect(beforeCalls).toHaveLength(1);
+      const baiBefore = promptFor(beforeCalls[0]);
+      expect(baiBefore).toContain("法医结论尚未正式核对");
+      expect(baiBefore).not.toContain("后脑被从后上方一击，几秒内失去意识");
+      expect(baiBefore).not.toContain("闭架库只有两把钥匙，一把在她身上，一把在古籍部");
+
+      // 推进 t1-t4；每条结论都来自 tasks.json 已明确的 gateReply/reveal。
+      await move(f, "loc_library");
+      await inspect(f, "t1", "lib_stretcher");
+      const v1 = await verify(f, { step: "t1", target: "npc_closed_lin", text: "工作证上是周文英，她今晚值班吗？", clientTurnId: "c1-t1" });
+      expect(v1.statusCode, v1.body).toBe(200);
+      expect(v1.json().accepted, v1.body).toBe(true);
+      await unlock(f, "t2", "lib_keyboard", "另一把在古籍部，那把钥匙不该在案发时段被用。", "c1-t2");
+      await unlock(f, "t3", undefined, "陈默借我的卡进侧门拿复本，17:50 已回宿舍。", "c1-t3");
+      // t4：门锁线索在图书馆，核对点在校医院——先回图书馆 inspect，再去校医院 verify。
+      await move(f, "loc_library");
+      await inspect(f, "t4", "lib_doorlock");
+      await move(f, "loc_health");
+      const v4 = await verify(f, {
+        step: "t4", target: "npc_closed_bai", clientTurnId: "c1-t4",
+        text: "门锁有新鲜黄铜划痕，周文英口袋里那把是书柜钥匙。法医说后脑从后上方一击，几秒失去意识，她不可能自己锁门。",
+      });
+      expect(v4.statusCode, v4.body).toBe(200);
+      expect(v4.json().accepted, v4.body).toBe(true);
+
+      // 林静在场（loc_library）：t1 证词已进入她的 witnessed；但她没有法医结论（角色隔离）。
+      await move(f, "loc_library");
+      advance();
+      const linTurn = await talk(f, { actorId: f.actorId, clientTurnId: "c1-lin", utterance: { mode: "broadcast", content: "两把钥匙去了哪里？法医怎么说？" } });
+      const linCall = f.calls.filter((c) => c.req.purpose === "conversation").at(-1)!;
+      expect(linCall.req.actorId).toBe("npc_closed_lin");
+      const linPrompt = promptFor(linCall);
+      expect(linPrompt).toContain("周文英今晚值班。闭架库只有两把钥匙，一把在她身上，一把在古籍部。");
+      expect(linPrompt).not.toContain("后脑被从后上方一击，几秒内失去意识");
+      // 过时判断按完成步骤撤销：t1 后不再扣着“值班/钥匙去向”，t4 后不再说“门可能从里面锁着”。
+      expect(linPrompt).not.toContain("值班人的姓名和两把钥匙的去向");
+      expect(linPrompt).not.toContain("现场初步判断（未经证实）");
+      expect(commitOf(linTurn).turn).toBeGreaterThan(0);
+
+      // 刑警在场（loc_health）：t4 核对后法医结论成为已确认事实；但他没有林静的钥匙证词。
+      await move(f, "loc_health");
+      advance();
+      const afterTurn = await talk(f, { actorId: f.actorId, clientTurnId: "c1-after", utterance: { mode: "broadcast", content: "法医结论是什么？" } });
+      const baiCall = f.calls.filter((c) => c.req.purpose === "conversation").at(-1)!;
+      expect(baiCall.req.actorId).toBe("npc_closed_bai");
+      const baiAfter = promptFor(baiCall);
+      expect(baiAfter).toContain("后脑被从后上方一击，几秒内失去意识");
+      expect(baiAfter).not.toContain("法医结论尚未正式核对");
+      expect(baiAfter).not.toContain("周文英今晚值班。闭架库只有两把钥匙，一把在她身上，一把在古籍部。");
+      // 玩家原始猜测仍按说话人保留在“更早的对话”，没有被伪装成 NPC 事实。
+      const baiHistory = historyOf(baiAfter);
+      expect(baiHistory).toContain("门锁和钥匙对不上，法医怎么判断？");
+      expect(baiHistory).toContain('speaker="玩家"');
+
+      // 重启：已提交证词与证据状态不变，旧判断不复活；同 ID 重放不产生新调用。
+      const sessionId = String(commitOf(afterTurn).sessionId);
+      await f.app.close();
+      f.restore();
+      f = await boot(dataDir, { roomId: f.roomId, actorId: f.actorId });
+      advance();
+      const restartTurn = await talk(f, { actorId: f.actorId, clientTurnId: "c1-restart", utterance: { mode: "broadcast", content: "法医结论再说一次？" } });
+      expect(commitOf(restartTurn).sessionId).toBe(sessionId);
+      const restartCall = f.calls.filter((c) => c.req.purpose === "conversation").at(-1)!;
+      expect(promptFor(restartCall)).toContain("后脑被从后上方一击，几秒内失去意识");
+      const beforeReplay = f.calls.length;
+      const replay = await talk(f, { actorId: f.actorId, clientTurnId: "c1-restart", utterance: { mode: "broadcast", content: "法医结论再说一次？" } });
+      expect(f.calls.length).toBe(beforeReplay);
+      expect(replay.filter((e) => e.type === "conversation.committed")).toHaveLength(1);
+    } finally {
+      timeSpy.mockRestore();
+      if (f) {
+        await f.app.close().catch(() => {});
+        f.restore();
+      }
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 90_000);
 });
