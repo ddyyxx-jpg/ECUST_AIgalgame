@@ -26,6 +26,7 @@ import type { AdminLog } from "./admin-log.ts";
 import { RoomBusyError, type RoomActivity } from "./room-activity.ts";
 import { makeRoomExists } from "./room-exists.ts";
 import { isSafeRoomId } from "../../../packages/engine/src/store.ts";
+import type { EventLog } from "../../../packages/engine/src/store.ts";
 import { clampLimit } from "./limit.ts";
 import { isRoomSyncFault, StoreCommitUnknownError } from "../../../packages/engine/src/store-write.ts";
 import { EMPTY_SCENARIOS } from "./scenarios.ts";
@@ -1005,30 +1006,38 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       const viewer = playerOf(snapshot, access.userId);
       if (!viewer) return reply.code(403).send({ ok: false, code: "E_FORBIDDEN", message: "当前账号在本房间没有玩家角色" });
       const limit = clampLimit(q.limit, 100, 40);
-      // Store 只暴露 events(fromSeq, limit)，没有 tail 查询：分页扫到日志尾（有上限），
-      // 再从尾部取最近 limit 轮。房间级会话本身有 maxTurns 上限，扫描量可控。
-      const all: Envelope[] = [];
-      let from = 1;
-      for (let page = 0; page < 10; page += 1) {
-        const chunk = await deps.store.events(roomId, from, 2000);
-        all.push(...chunk);
-        if (chunk.length < 2000) break;
-        from = chunk[chunk.length - 1]!.seq + 1;
-      }
-      const lastSeq = all.length > 0 ? all[all.length - 1]!.seq : 0;
       const placeholders = unknownPlaceholders(snapshot, deps.appearance);
-      const turns: { sessionId: string; turn: number; deliveries: Record<string, unknown>[] }[] = [];
-      for (const env of all) {
-        if (env.type !== "delivery.recorded") continue;
-        const payload = env.payload as { sessionId?: unknown; turn?: unknown; deliveries?: unknown };
-        if (typeof payload.sessionId !== "string" || typeof payload.turn !== "number" || !Array.isArray(payload.deliveries)) continue;
-        const mine = payload.deliveries.filter((entry) => (entry as { to?: unknown }).to === viewer);
-        if (mine.length === 0) continue;
-        turns.push({
-          sessionId: payload.sessionId,
-          turn: payload.turn,
-          deliveries: maskNamesDeep(mine, placeholders) as Record<string, unknown>[],
-        });
+      // 从日志**尾部**取最近 limit 轮（不能从头扫：日志超过页数上限就会返回早期事件、lastSeq 也错）。
+      // EventLog.load 给出最新 seq；窗口从一个较小值开始向前扩（翻倍），取够轮数或到日志开头为止；
+      // 单次窗口有上限，且每轮都只读当前窗口（不无界累计所有分片）。
+      const log = deps.store as EventLog;
+      const lastSeq = await log.load(roomId);
+      const collect = (events: readonly Envelope[]) => {
+        const out: { sessionId: string; turn: number; seq: number; deliveries: Record<string, unknown>[] }[] = [];
+        for (const env of events) {
+          if (env.type !== "delivery.recorded") continue;
+          const payload = env.payload as { sessionId?: unknown; turn?: unknown; deliveries?: unknown };
+          if (typeof payload.sessionId !== "string" || typeof payload.turn !== "number" || !Array.isArray(payload.deliveries)) continue;
+          const mine = payload.deliveries.filter((entry) => (entry as { to?: unknown }).to === viewer);
+          if (mine.length === 0) continue;
+          out.push({
+            sessionId: payload.sessionId,
+            turn: payload.turn,
+            // 事件 seq 是持久且单调的轮次身份：会话 id 在快照丢失后会从 conv_1 重新开始，不能只靠它去重
+            seq: env.seq,
+            deliveries: maskNamesDeep(mine, placeholders) as Record<string, unknown>[],
+          });
+        }
+        return out;
+      };
+      const MAX_TAIL_EVENTS = 50_000;
+      let span = Math.max(400, limit * 8);
+      let turns = collect([]);
+      while (true) {
+        const from = Math.max(1, lastSeq - span + 1);
+        turns = collect(await deps.store.events(roomId, from, span));
+        if (turns.length >= limit || from === 1 || span >= MAX_TAIL_EVENTS) break;
+        span = Math.min(MAX_TAIL_EVENTS, span * 2);
       }
       return { ok: true, actorId: viewer, turns: turns.slice(-limit), lastSeq };
     });

@@ -5,7 +5,7 @@
  * 重要红线：这里不缓存权威状态。只有 conversation.committed 会把服务端 state 交回 App；
  * 私密模式靠 Delivery.channels 决定看见什么，前端绝不拿 Utterance 原文兜底。
  */
-import type { ActorId } from "../../../packages/shared/src/contract/types.ts";
+import type { ActorId, Id } from "../../../packages/shared/src/contract/types.ts";
 import type {
   Channel,
   ConversationEvent,
@@ -28,6 +28,10 @@ export interface ConversationLine {
   utteranceId?: string;
   parts: RenderPart[];
   turn: number;
+  /** 归属会话：model 可能返回重复 utteranceId，fallback/多会话恢复时靠它区分同一句话 */
+  sessionId?: Id;
+  /** 恢复历史的稳定身份（来自事件 seq）：会话 id 在快照丢失后会重号，这里用它兜住 */
+  identity?: string;
 }
 
 export interface ConversationError {
@@ -44,6 +48,8 @@ export interface ConversationView {
   beats: SceneBeat[];
   error: ConversationError | null;
   committedTurn: number;
+  /** 当前（或最近参与）的会话 id：投递行按「会话 + 轮次 + speaker + utteranceId」归并 */
+  sessionId?: Id;
 }
 
 /** 与 DEFAULT_CONVERSATION_POLICY.listenTimeoutMs 一致：服务端 30s 自动恢复 speaking */
@@ -157,6 +163,12 @@ export interface ReduceCtx {
   now: number;
   /** 分配稳定的数值行 id（与 App 的 lineId 共用计数器） */
   lineId: () => number;
+  /** 恢复历史时显式指定会话；实时 SSE 不传则沿用 state.sessionId */
+  sessionId?: Id;
+  /** 恢复历史时显式指定轮次；实时 SSE 不传则按「即将提交的轮次」= committedTurn + 1 */
+  turn?: number;
+  /** 恢复历史时的稳定身份（事件 seq），比会话+轮次更可靠；实时 SSE 不传 */
+  identity?: string;
 }
 
 /** ConversationEvent → 视图。Reducer 纯函数：同输入同输出，不读全局、不发副作用。 */
@@ -167,13 +179,22 @@ export function reduceConversationView(
 ): ConversationView {
   switch (ev.type) {
     case "conversation.opened":
-      return { ...initialConversationView(), participants: [...ev.participants] };
+      return { ...initialConversationView(), participants: [...ev.participants], sessionId: ev.sessionId };
 
     case "conversation.utterance": {
       const delivery = ev.delivery;
       const parts = viewerParts({ utteranceId: delivery.utteranceId, deliveries: [delivery] }, ctx.selfActorId);
       if (parts.length === 0) return state; // 不是发给我的 / 没有可见通道
-      const idx = state.lines.findIndex((l) => l.utteranceId === delivery.utteranceId);
+      // 模型可能返回重复 utteranceId（甚至跨会话/跨轮），所以归并键要带稳定身份：
+      // 恢复历史用事件 seq（identity）区分；实时 SSE 用「会话 + 轮次 + speaker」。
+      // 同一条投递的多个分片仍合并；同一轮的重放仍去重；别的会话/轮次/别人的同一 ID 不能并进来。
+      const sessionId = ctx.sessionId ?? state.sessionId;
+      const turn = ctx.turn ?? state.committedTurn + 1;
+      const identity = ctx.identity;
+      const idx = state.lines.findIndex((l) => {
+        if (l.kind !== "utterance" || l.utteranceId !== delivery.utteranceId || l.speaker !== delivery.speaker) return false;
+        return identity ? l.identity === identity : l.turn === turn && l.sessionId === sessionId;
+      });
       if (idx === -1) {
         return {
           ...state,
@@ -185,7 +206,9 @@ export function reduceConversationView(
               speaker: delivery.speaker,
               utteranceId: delivery.utteranceId,
               parts,
-              turn: state.committedTurn,
+              turn,
+              ...(sessionId ? { sessionId } : {}),
+              ...(identity ? { identity } : {}),
             },
           ],
         };
@@ -244,9 +267,21 @@ export function reduceConversationView(
         ],
       };
 
-    case "conversation.committed":
+    case "conversation.committed": {
       // 只有这里推进权威轮次；state/proposals 本身由 App 直接交给 setState。
-      return { ...state, committedTurn: ev.turn, error: null };
+      const sessionId = ev.sessionId;
+      // 重放「刚提交过的这一轮」（断流重试/重启后回放）：本批 utterance 会被标成 committedTurn+1，
+      // 这里把那些超前于该轮的行丢掉，避免恢复出来的历史行旁边再多一份重复台词。
+      // 只处理 ev.turn === 当前已提交轮次 的情形；回放更早的轮次不动已渲染的更新轮次。
+      const replaying = ev.turn === state.committedTurn;
+      return {
+        ...state,
+        ...(sessionId ? { sessionId } : {}),
+        committedTurn: Math.max(state.committedTurn, ev.turn),
+        ...(replaying ? { lines: state.lines.filter((line) => line.turn <= ev.turn) } : {}),
+        error: null,
+      };
+    }
 
     case "conversation.error":
       return {
@@ -375,20 +410,28 @@ export interface RestoredConversationView {
 
 /**
  * B1：用服务端按收件者过滤过的「已提交投递」重建 v2 视图与可渲染行（刷新/重启续玩）。
- * 复用 reduceConversationView：同一 utteranceId 的多条投递合并，重放/分片不会重复出行；
+ * 复用 reduceConversationView：同一会话/轮次/说话人的同一 utteranceId 分片合并，重放/分片不重复出行；
+ * 不同会话、不同轮次里重复出现的同一 utteranceId **不**合并（NPC 模型可能返回重复 ID）。
  * 行 id 从调用方的全局计数器分配，避免与 v1 历史行撞 key。
  */
 export function restoredConversation(
-  turns: readonly { turn: number; deliveries: Delivery[] }[],
+  turns: readonly { sessionId?: string; turn: number; seq?: number; deliveries: Delivery[] }[],
   opts: { selfActorId: string; nameOf: (actorId: ActorId) => string; nextLineId: () => number },
 ): RestoredConversationView {
   let view = initialConversationView();
   for (const turn of turns) {
+    const sessionId = turn.sessionId;
+    if (sessionId) view = { ...view, sessionId };
+    // 事件 seq 是持久身份：会话 id 在快照丢失后会从 conv_1 重用，只有 seq 能区分两轮"同会话同轮"
+    const identity = typeof turn.seq === "number" ? `h:${turn.seq}` : undefined;
     for (const delivery of turn.deliveries) {
       view = reduceConversationView(view, { type: "conversation.utterance", delivery }, {
         selfActorId: opts.selfActorId,
         now: 0,
         lineId: opts.nextLineId,
+        ...(sessionId ? { sessionId } : {}),
+        ...(identity ? { identity } : {}),
+        turn: turn.turn,
       });
     }
   }

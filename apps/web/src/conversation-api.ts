@@ -25,6 +25,8 @@ export function conversationHistoryPath(roomId: string): string {
 export interface ConversationHistoryTurn {
   sessionId: string;
   turn: number;
+  /** 该轮 `delivery.recorded` 的事件 seq：持久且单调，作为恢复行的稳定身份（会话 id 快照丢失后会重号） */
+  seq?: number;
   deliveries: Delivery[];
 }
 

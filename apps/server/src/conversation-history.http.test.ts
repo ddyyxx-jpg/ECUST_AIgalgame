@@ -43,7 +43,7 @@ function testConfig(dataDir: string): ServerConfig {
 }
 
 type Sse = { type: string; data: Record<string, unknown> };
-type Plan = Record<string, { target?: string; content: string } | "silent" | "think">;
+type Plan = Record<string, { target?: string; content: string; mode?: string; action?: string } | "silent" | "think">;
 
 function sse(body: string): Sse[] {
   return body
@@ -88,7 +88,7 @@ async function boot(dataDir: string, opts: { roomId?: string; actorId?: string }
         ? { kind: "silent", reason: "probe_silent" }
         : next === "think"
           ? { kind: "think", mental: { thought: "先看着。", salience: 2 } }
-          : { kind: "speak", utterance: { mode: "addressed", target: next.target ?? holder.actorId, content: next.content, action: "把声音压低" } };
+          : { kind: "speak", utterance: { mode: next.mode ?? "addressed", target: next.target ?? holder.actorId, content: next.content, action: next.action ?? "把声音压低" } };
     const raw = JSON.stringify(obj);
     return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
   });
@@ -152,7 +152,7 @@ async function toCanteen(f: Fixture): Promise<void> {
   await move(f, "loc_canteen");
 }
 
-type HistoryTurn = { sessionId: string; turn: number; deliveries: Record<string, unknown>[] };
+type HistoryTurn = { sessionId: string; turn: number; seq?: number; deliveries: Record<string, unknown>[] };
 
 function turnsOf(body: Record<string, unknown>): HistoryTurn[] {
   const turns = body.turns;
@@ -196,29 +196,69 @@ describe("B1 刷新/重启后的 v2 历史恢复", () => {
     });
   });
 
-  it("多人私语：玩家只拿回自己那条投递，旁观者内容不串人；发件/收件/旁听口径各自独立", async () => {
+  it("NPC→NPC 私语：正文只在预期收件人的已提交记录里；玩家历史/事件/SSE 看不到正文，动作/通知仍在", async () => {
     await withFixture(async (f) => {
       await toCanteen(f);
-      const whisper = "17:25 是你拿我的卡从侧门进去的吗？";
-      f.plan.current = {
-        [MA]: { target: f.actorId, content: "不是我，那天我在食堂。" },
-        // 旁观者有一句公开的台词：玩家能听到（因为它被投给在场的人），
-        // 但玩家历史里绝不能出现只属于别人的私语投递。
-        "npc_closed_jin": { target: undefined, content: "后厨今晚加班。" },
-      };
-      await talk(f, "b1-whisper", {
-        actorId: f.actorId, clientTurnId: "b1-whisper",
-        utterance: { mode: "whisper", target: MA, content: whisper, action: "压低声音" },
+      const marker = `NPC2NPC-${Date.now().toString(36)}`;
+      // 真实 NPC 对另一个在场 NPC 说悄悄话（whisper 模式：目标是收件人，其他人只拿 action）
+      f.plan.current = { [MA]: { mode: "whisper", target: "npc_closed_jin", content: marker, action: "凑近压低声音" } };
+      const events = await talk(f, "b1-npc-whisper", {
+        actorId: f.actorId, clientTurnId: "b1-npc-whisper",
+        utterance: { mode: "addressed", target: MA, content: "你们俩刚才在说什么？" },
       });
+
+      // ① 先验证原始投递确实写进了「预期收件人」的已提交记录（不是靠玩家视角猜）
+      const log = f.deps.store as unknown as { events: (roomId: string, fromSeq: number, limit?: number) => Promise<Record<string, unknown>[]> };
+      const all = await log.events(f.roomId, 1, 100000);
+      const records = all
+        .filter((env) => env.type === "delivery.recorded")
+        .flatMap((env) => (env.payload as { deliveries?: Record<string, unknown>[] }).deliveries ?? []);
+      const whisperRec = records.find((d) => d.utteranceId === "utt_npc_closed_ma_loc_canteen_0" && d.speaker === MA);
+      expect(whisperRec, JSON.stringify(records.filter((d) => d.speaker === MA))).toBeTruthy();
+      const recipientCopy = records.find((d) => d.to === "npc_closed_jin" && d.speaker === MA && String(d.content ?? "").includes(marker));
+      expect(recipientCopy, "收件人（金满堂）的已提交记录里应包含私语正文").toBeTruthy();
+      expect(recipientCopy!.channels).toContain("content");
+      // 发件人自己知道说了什么（引擎会给说话人一份正文），但**旁听者**（既非发件也非收件）不能有正文
+      const bystanderCopies = records.filter((d) => d.speaker === MA && d.to !== "npc_closed_jin" && d.to !== MA);
+      expect(bystanderCopies.length).toBeGreaterThan(0);
+      for (const copy of bystanderCopies) {
+        expect(String(copy.content ?? "")).not.toContain(marker);
+        expect(copy.channels).not.toContain("content");
+      }
+
+      // ② 玩家 /conversation/history：没有正文，但有允许的 action 投递，且只回 to=玩家
       const h = await history(f);
       expect(h.statusCode, h.body).toBe(200);
+      expect(h.body).not.toContain(marker);
       const rows = turnsOf(h.json()).flatMap((t) => t.deliveries);
-      expect(rows.length).toBeGreaterThan(0);
       expect(rows.every((d) => d.to === f.actorId)).toBe(true);
-      // 玩家的私语原文（或其脱敏版本）在历史里恰好一次
-      expect(rows.filter((d) => d.speaker === f.actorId && d.utteranceId === "utt_b1-whisper")).toHaveLength(1);
-      // 只给旁听者的 action 通道没有 content，也不能出现「别人说的是否收到」的私语正文
-      expect(JSON.stringify(rows)).not.toContain("我说过我没有");
+      const playerCopy = rows.find((d) => d.speaker === MA && (d.channels as string[]).includes("action"));
+      expect(playerCopy, "旁听玩家应收到 action 通道（动作/神色），不是正文").toBeTruthy();
+
+      // ③ 玩家 /events：同样没有正文，但仍能看到本人那份投递
+      const eventsRes = await f.app.inject({
+        method: "GET", url: `/api/v1/rooms/${f.roomId}/events?actorId=${encodeURIComponent(f.actorId)}`, headers,
+      });
+      expect(eventsRes.statusCode, eventsRes.body).toBe(200);
+      expect(eventsRes.body).not.toContain(marker);
+      expect(eventsRes.body).toContain("delivery.recorded");
+
+      // ④ SSE（玩家视角这一轮）：没有正文
+      expect(JSON.stringify(events)).not.toContain(marker);
+
+      // ⑤ 错误身份视角：拿 NPC 的 actorId 或别的玩家 actorId 查历史/事件都必须被拒
+      const asNpc = await f.app.inject({
+        method: "GET", url: `/api/v1/rooms/${f.roomId}/conversation/history?actorId=${encodeURIComponent(MA)}`, headers,
+      });
+      expect(asNpc.statusCode).toBe(403);
+      const outsider = await f.app.inject({
+        method: "GET", url: `/api/v1/rooms/${f.roomId}/conversation/history?actorId=plr_someone_else`, headers,
+      });
+      expect(outsider.statusCode).toBe(403);
+      const eventsAsNpc = await f.app.inject({
+        method: "GET", url: `/api/v1/rooms/${f.roomId}/events?actorId=${encodeURIComponent(MA)}`, headers,
+      });
+      expect(eventsAsNpc.statusCode).toBe(403);
     });
   });
 
@@ -278,6 +318,98 @@ describe("B1 刷新/重启后的 v2 历史恢复", () => {
       expect(h.statusCode, h.body).toBe(200);
       expect(turnsOf(h.json())).toEqual([]);
     });
+  });
+
+  it("日志超过两万条也只回最新的：尾部窗口取数 + lastSeq 正确 + 末尾非投递事件不遮挡", async () => {
+    await withFixture(async (f) => {
+      const log = f.deps.store as unknown as {
+        load: (roomId: string) => Promise<number>;
+        append: (roomId: string, envs: Record<string, unknown>[]) => void | Promise<void>;
+      };
+      const appendFiller = async (count: number, label: string): Promise<number> => {
+        const last = await log.load(f.roomId);
+        const envs = Array.from({ length: count }, (_, i) => ({
+          v: 1, id: `filler_${label}_${i}`, roomId: f.roomId, seq: last + i + 1,
+          ts: Date.now(), actorId: f.actorId, type: "note.filler", payload: { label, i },
+        }));
+        await log.append(f.roomId, envs);
+        return log.load(f.roomId);
+      };
+
+      // 早期一轮（标记 EARLY），随后塞 >20000 条非投递事件，再写晚期一轮（标记 LATE），
+      // 最后再追加几条非投递事件：端点必须仍然返回最新记录，而不是从头读到的早期数据。
+      await inspect(f, "t1", "lib_stretcher");
+      f.plan.current = { [LIN]: { target: f.actorId, content: "早期回复" } };
+      await talk(f, "b1-edge-early", { actorId: f.actorId, clientTurnId: "b1-edge-early", utterance: { mode: "addressed", target: LIN, content: "EARLY-暗号" } });
+      const seqAfterEarly = await log.load(f.roomId);
+      void seqAfterEarly;
+      await appendFiller(20_050, "mid");
+      f.plan.current = { [LIN]: { target: f.actorId, content: "晚期回复" } };
+      await talk(f, "b1-edge-late", { actorId: f.actorId, clientTurnId: "b1-edge-late", utterance: { mode: "addressed", target: LIN, content: "LATE-暗号" } });
+      const seqBeforeTrailing = await log.load(f.roomId);
+      await appendFiller(5, "tail");
+      const finalSeq = await log.load(f.roomId);
+      expect(finalSeq).toBeGreaterThan(20_000);
+      expect(finalSeq).toBeGreaterThan(seqBeforeTrailing);
+
+      const h = await history(f);
+      expect(h.statusCode, h.body).toBe(200);
+      const body = h.json() as { turns: HistoryTurn[]; lastSeq: number };
+      const flat = turnsOf(body).flatMap((t) => t.deliveries);
+      expect(JSON.stringify(flat)).toContain("LATE-暗号");
+      expect(body.lastSeq).toBe(finalSeq);
+      // 早期记录即使也在返回里，也不能挤掉最新一轮
+      const lateRows = flat.filter((d) => String(d.content ?? "").includes("LATE-暗号"));
+      expect(lateRows.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it("快照丢失后新发言不会串到旧记录：新旧两轮各自独立、不重复", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "galgame-b1-lost-"));
+    try {
+      const first = await boot(dataDir);
+      let roomId = first.roomId;
+      let actorId = first.actorId;
+      try {
+        await inspect(first, "t1", "lib_stretcher");
+        first.plan.current = { [LIN]: { target: first.actorId, content: "旧回复" } };
+        await talk(first, "b1-old", { actorId: first.actorId, clientTurnId: "b1-old", utterance: { mode: "addressed", target: LIN, content: "OLD-暗号" } });
+      } finally {
+        await first.app.close();
+        first.restore();
+      }
+      // 快照丢失后重启：会话重新开一个（新 sessionId、turn 从 1 起），但事件日志里的旧记录还在
+      await unlink(sessionSnapshotPath(dataDir, roomId)).catch(() => {});
+      const again = await boot(dataDir, { roomId, actorId });
+      try {
+        again.plan.current = { [LIN]: { target: again.actorId, content: "新回复" } };
+        await talk(again, "b1-new", { actorId: again.actorId, clientTurnId: "b1-new", utterance: { mode: "addressed", target: LIN, content: "NEW-暗号" } });
+        roomId = again.roomId;
+        actorId = again.actorId;
+        const h = await again.app.inject({
+          method: "GET", url: `/api/v1/rooms/${roomId}/conversation/history?actorId=${encodeURIComponent(actorId)}`, headers,
+        });
+        expect(h.statusCode, h.body).toBe(200);
+        const turns = turnsOf(h.json());
+        const flat = turns.flatMap((t) => t.deliveries);
+        expect(JSON.stringify(flat)).toContain("OLD-暗号");
+        expect(JSON.stringify(flat)).toContain("NEW-暗号");
+        // 每个标记只出现一次；两轮会话 id 可能因快照丢失而重号（都从 conv_1 起），
+        // 但事件 seq 是持久递增的，能区分这两轮。
+        for (const marker of ["OLD-暗号", "NEW-暗号"]) {
+          expect(flat.filter((d) => String(d.content ?? "").includes(marker))).toHaveLength(1);
+        }
+        const seqs = turns.map((t) => t.seq ?? -1);
+        expect(new Set(seqs).size).toBe(2);
+        expect(turns.some((t) => t.sessionId === turns[0]!.sessionId)).toBe(true); // 允许重号
+        expect(seqs[1]!).toBeGreaterThan(seqs[0]!);
+      } finally {
+        await again.app.close();
+        again.restore();
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 });
 
