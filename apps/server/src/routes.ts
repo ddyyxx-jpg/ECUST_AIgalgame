@@ -1316,7 +1316,6 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             } };
           }
           {
-            // pending 已推进 seq：最终提交必须用最新 seq，不能绕过并发冲突（取不到就显式失败）
             // 用本次请求的基准（或本次 pending 实际落库后的 seq）做 CAS；judge 期间的外部写入
             // 会让这里返回 E_SEQ_GAP（409 retryable），不产生本次 receipt/业务事件。
             const result = await arbiterRef.apply(roomId, out.proposals ?? [], {

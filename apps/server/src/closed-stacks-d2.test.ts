@@ -206,7 +206,13 @@ describe("D2 窗口②：已提交后断包/硬故障，重启从 receipt 重放
         } catch (error) {
           fetchError = error; // 回执落盘后进程退出 → 响应写出前连接被断开
         }
-        expect(fetchError, "父端应看到断包而不是成功响应").toBeTruthy();
+        const causeCode = (fetchError as { cause?: { code?: unknown } }).cause?.code;
+        const codes = [causeCode, (fetchError as { code?: unknown }).code].filter((c): c is string => typeof c === "string");
+        const reason = `${String((fetchError as Error).message ?? fetchError)}; cause=${codes.join(",") || "none"}`;
+        // 只接受“确凿的连接中断”，拒绝超时/拒连/权限等把其他错误当断包
+        expect(codes.some((c) => ["UND_ERR_SOCKET", "ECONNRESET", "EPIPE"].includes(c)), `应为连接中断而非其他错误：${reason}`).toBe(true);
+        expect(codes.some((c) => ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "ECONNREFUSED", "EACCES", "EPERM", "ENOTFOUND"].includes(c)), `不应是超时/拒连/权限错误：${reason}`).toBe(false);
+        console.warn(`[d2] 断包原因：${reason}`);
         expect(await waitExit(child)).toBe(137);
         const f = await boot(dataDir, { mode: () => judge, roomId: info.roomId, actorId: info.actorId });
         try {
@@ -383,7 +389,28 @@ describe("D2 并发 CAS：verify 期间发生其他写入不得把陈旧序号�
       expect(await counts(f)).toMatchObject({ pending: 1, receipts: 0, business: 0 });
       expect(await completed(f)).toBe(0);
 
-      // 同 ID 重试（复用 pending，CAS 以本次最新序号为基准）→ 只推进一次
+      // 同 ID 重试（复用 pending）：judge 内再插入**另一笔不同 cause** 的合法写入 → 复用 pending 的
+      // 提交 CAS 仍失败（复用路径 409，不产生第二份 pending/receipt/业务），再正常重试成功。
+      let retryJudgeCalls = 0;
+      f.deps.storyJudge = {
+        async decide() {
+          retryJudgeCalls += 1;
+          const seq = await store.load(f.roomId);
+          const applied = await arbiter.apply(f.roomId, [
+            { op: "memory.write", args: { ownerId: f.actorId, content: "重试期间并发写入", tags: ["dialogue"], salience: 60, visibility: "public" }, reason: "concurrent-retry", by: "dialogue.speak" },
+          ], { v: 1, id: "concurrent-retry-write", roomId: f.roomId, seq: seq + 1, ts: 1, actorId: f.actorId, type: "tick", payload: {} }, { expectedSeq: seq });
+          expect(applied.ok).toBe(true);
+          return { answers: { verdict: { choice: "accept", probabilities: { accept: 0.99 } }, complete: 1, grounded: 1 } };
+        },
+      };
+      const reuseConflict = await verify(f);
+      expect(reuseConflict.statusCode, reuseConflict.body).toBe(409);
+      expect(reuseConflict.json()).toMatchObject({ ok: false, code: "E_SEQ_GAP", retryable: true });
+      expect(retryJudgeCalls).toBe(1);
+      expect(await counts(f)).toMatchObject({ pending: 1, receipts: 0, business: 0 });
+      expect(await completed(f)).toBe(0);
+
+      // 正常同 ID 重试（复用同一份 pending）→ 只推进一次
       f.deps.storyJudge = fakeJudge(() => "accept");
       const retry = await verify(f);
       expect(retry.statusCode, retry.body).toBe(200);
@@ -395,21 +422,62 @@ describe("D2 并发 CAS：verify 期间发生其他写入不得把陈旧序号�
     });
   });
 
-  it("pending 之前发生并发：pending CAS 失败 409，不调判定、不落 pending", async () => {
+  it("真正的 pending 前并发：pending 写入 CAS 失败 409 E_SEQ_GAP retryable，judge 0、无 pending/receipt/业务，随后正常重试成功", async () => {
     await withFixture(async (f) => {
       await inspect(f);
       const store = f.deps.store as unknown as { load: (roomId: string) => Promise<number> };
       const arbiter = f.deps.arbiter!;
-      // 在 verify 拿到初始状态、写 pending 之前插入一笔：用一个“先写再放行”的 store 包装做不到，
-      // 这里直接验证同 ID 异摘要 + 已有 pending 的 CAS 语义；首次并发用 judge 内写入已覆盖。
+      const originalApply = arbiter.apply.bind(arbiter);
+      let injected = false;
+      const raced = (async (...args: unknown[]) => {
+        const [roomId, proposals, cause, opts] = args as [string, unknown[], unknown, { decisionPending?: unknown } | undefined];
+        if (opts?.decisionPending) {
+          // pending 还没有落库：先插一笔独立、合法的 memory.write（不同 cause），再以原参数尝试落 pending
+          const seq = await store.load(roomId);
+          const applied = await originalApply(roomId, [
+            { op: "memory.write", args: { ownerId: f.actorId, content: "pending 前并发写入", tags: ["dialogue"], salience: 60, visibility: "public" }, reason: "race-before-pending", by: "dialogue.speak" },
+          ], { v: 1, id: "race-before-pending", roomId, seq: seq + 1, ts: 1, actorId: f.actorId, type: "tick", payload: {} }, { expectedSeq: seq });
+          expect(applied.ok).toBe(true);
+          injected = true;
+        }
+        return (originalApply as unknown as (...a: unknown[]) => Promise<unknown>)(...args);
+      }) as unknown as typeof arbiter.apply;
+      vi.spyOn(arbiter, "apply").mockImplementationOnce(raced);
+      const res = await verify(f);
+      expect(injected, "竞态必须发生在 pending 落库之前").toBe(true);
+      expect(res.statusCode, res.body).toBe(409);
+      expect(res.json()).toMatchObject({ ok: false, code: "E_SEQ_GAP", retryable: true });
+      expect(f.calls()).toBe(0); // 没有调用判定
+      expect(await counts(f)).toMatchObject({ pending: 0, receipts: 0, business: 0 });
+      expect(await completed(f)).toBe(0);
+
+      // 正常同 ID 重试（spy 只 once，已恢复）→ 成功且只推进一次
+      const retry = await verify(f);
+      expect(retry.statusCode, retry.body).toBe(200);
+      expect(retry.json()).toMatchObject({ accepted: true });
+      expect(await completed(f)).toBe(1);
+      expect(await counts(f)).toMatchObject({ pending: 1, receipts: 1 });
+      expect(f.calls()).toBe(1);
+    });
+  });
+
+  it("verify 之前已有独立写入属正常场景（不是 pending 前并发）：200、判定 1 次、只推进一次", async () => {
+    await withFixture(async (f) => {
+      await inspect(f);
+      const store = f.deps.store as unknown as { load: (roomId: string) => Promise<number> };
+      const arbiter = f.deps.arbiter!;
       const seq = await store.load(f.roomId);
       const applied = await arbiter.apply(f.roomId, [
-        { op: "memory.write", args: { ownerId: f.actorId, content: "先前写入", tags: ["dialogue"], salience: 60, visibility: "public" }, reason: "before", by: "dialogue.speak" },
-      ], { v: 1, id: "before-write", roomId: f.roomId, seq: seq + 1, ts: 1, actorId: f.actorId, type: "tick", payload: {} }, { expectedSeq: seq });
+        { op: "memory.write", args: { ownerId: f.actorId, content: "verify 之前已存在", tags: ["dialogue"], salience: 60, visibility: "public" }, reason: "before-verify", by: "dialogue.speak" },
+      ], { v: 1, id: "before-verify-write", roomId: f.roomId, seq: seq + 1, ts: 1, actorId: f.actorId, type: "tick", payload: {} }, { expectedSeq: seq });
       expect(applied.ok).toBe(true);
-      expect((await verify(f)).statusCode).toBe(200);
+      const res = await verify(f);
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json().accepted).toBe(true);
+      expect(res.json().replay).toBeUndefined();
       expect(await completed(f)).toBe(1);
       expect(f.calls()).toBe(1);
+      expect(await counts(f)).toMatchObject({ pending: 1, receipts: 1 });
     });
   });
 });
