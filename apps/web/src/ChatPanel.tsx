@@ -27,6 +27,7 @@ import { validateUtteranceDraft } from "./conversation-api.ts";
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
 import InvestigationHud from "./InvestigationHud.tsx";
 import { useInvestigation } from "./useInvestigation.ts";
+import type { AutoVerifyHandler } from "./turn-trace.ts";
 import { CLOSED_STACKS_SCENARIO, type EndingChoice } from "./story-api.ts";
 import { npcArtId, phaseLabel } from "./ui.ts";
 import type { Line, LineKind } from "./ui.ts";
@@ -92,6 +93,11 @@ export interface ChatPanelProps {
   onAutoRound?: () => void;
   /** v2 会话：提交一条完整 utterance（mode/target/content/action），与 onSend 二选一 */
   onSendUtterance?: (draft: UtteranceDraft) => Promise<string | undefined> | undefined;
+  /**
+   * 自动核对注册：App 在「回合成功结算」点调用（正常发送与断线重试共用），
+   * 真正的 useInvestigation 在 ChatPanel 里，所以由这里注册进去（P1-2）。
+   */
+  onRegisterAutoVerify?: (handler: AutoVerifyHandler | undefined) => void;
   /** v2 回合的乐观玩家行：等引擎把自己的 delivery 投回来就清掉（避免点了发送没反应） */
   pendingLines?: { kind: LineKind; text: string }[];
   /** 行动点已归零：显示「推进时段」入口，避免玩家卡在“行动点不足”里找不到出口 */
@@ -135,6 +141,7 @@ export default function ChatPanel({
   onLoadEarlier,
   v2Modes,
   onSendUtterance,
+  onRegisterAutoVerify,
   onAutoRound,
   pendingLines,
   inside: insideSceneId,
@@ -191,6 +198,18 @@ export default function ChatPanel({
   const [v2Touched, setV2Touched] = useState(false);
   const isInvestigation = heroId === CLOSED_STACKS_SCENARIO;
   const investigation = useInvestigation(roomId, isInvestigation);
+  /**
+   * P1-2：把「自动核对」注册给 App。App 在回合成功结算点调用它（正常发送与同 ID 断流重试共用），
+   * 不再由这里在提交 Promise 的 then 里触发——重试路径不经过这个 then。
+   * 依赖里的 followUp 每次渲染换新闭包时重新注册，App 的 ref 始终指向最新的 view/room。
+   */
+  useEffect(() => {
+    if (!onRegisterAutoVerify) return;
+    onRegisterAutoVerify((draft, requestId, utteranceId) => {
+      if (isInvestigation) void investigation.followUp(draft, requestId, utteranceId);
+    });
+    return () => onRegisterAutoVerify(undefined);
+  }, [onRegisterAutoVerify, isInvestigation, investigation.followUp]);
   const dockBusy = busy || investigation.pending;
   const logRef = useRef<HTMLDivElement | null>(null);
   // 是否"跟着最新一条走"：玩家往上翻历史时不打扰，回到底部附近后自动恢复跟随
@@ -930,9 +949,8 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                 return;
               }
               setSpeakErr(null);
-              void onSendUtterance(draft)?.then((id) => {
-                if (id && isInvestigation) void investigation.followUp(draft, id);
-              });
+              // 自动核对由 App 在回合成功结算点统一触发（P1-2），这里只负责提交。
+              void onSendUtterance(draft);
               setAction("");
               return;
             }

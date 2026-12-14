@@ -47,6 +47,7 @@ import { convModeAfterProbe, detectConversation, fetchUtteranceModes, runConvers
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
 import { DEFAULT_LISTEN_TIMEOUT_MS, initialConversationView, isListeningExpired, linesFromView, pendingLinesFor, reduceConversationView } from "./conversation-view.ts";
 import type { ConversationView } from "./conversation-view.ts";
+import { decideAutoVerify, initialTurnTrace, reduceTurnTrace, type AutoVerifyHandler } from "./turn-trace.ts";
 import DebugPanel from "./DebugPanel.tsx";
 import { cachedDebugToken, clearDebugToken, unlockDebug } from "./debug-api.ts";
 
@@ -157,6 +158,14 @@ export default function App() {
   const lastTurn = useRef<{ text: string; target: { id: string; name: string } | null; utterance?: UtteranceDraft; auto?: boolean } | null>(null);
   /** 断流前已收到的叙事/facts：核对到 committed 后只补历史里的差集，避免重复刷屏 */
   const pendingTurn = useRef<{ clientTurnId: string; narrative: string; facts: string[] } | null>(null);
+  /**
+   * 自动核对入口：useInvestigation 在 ChatPanel 里，App 只在「回合成功结算」这一个点调用它，
+   * 正常发送与断线重试共用同一条成功路径（P1-2）。
+   */
+  const autoVerifyRef = useRef<AutoVerifyHandler | undefined>(undefined);
+  const registerAutoVerify = useCallback((handler: AutoVerifyHandler | undefined) => {
+    autoVerifyRef.current = handler;
+  }, []);
   /** 全屏地图层：点对话页左上角的小地图打开 */
   const [mapOpen, setMapOpen] = useState(false);
   /** 室内渲染标记：切 tab 会卸载 ChatPanel，必须放在 App 才不会丢（否则回来像被传送到楼外） */
@@ -811,17 +820,19 @@ const token = scopeRef.current.current();
       const clientTurnId = reuseId ?? `${Date.now()}_${++turnSeq.current}`;
 
       let committed = false;
-      let delivered = false;
+      // 回合事实：只认稳定 ID 与投递关系（正文会被脱敏，不能拿来比对）。
+      let trace = initialTurnTrace();
       const apply = (ev: ConversationEvent) => {
         if (!current()) return;
+        trace = reduceTurnTrace(trace, ev, actorId);
         if (ev.type === "conversation.committed") {
           committed = true;
           setState(ev.state);
           setStateRev((v) => v + 1);
         }
-        // 引擎把玩家自己的 utterance 作为 delivery 投回来：真行已到，清掉乐观行
+        // 引擎把玩家自己的 utterance 作为 delivery 投回来：真行已到，清掉乐观行。
+        // 不比对正文：回显可能被按认识范围脱敏（P1-3）。
         if (ev.type === "conversation.utterance" && ev.delivery.to === actorId && ev.delivery.speaker === actorId) {
-          delivered = ev.delivery.content === utterance?.content;
           setPendingLines([]);
         }
         convView.current = reduceConversationView(convView.current, ev, {
@@ -874,7 +885,16 @@ const token = scopeRef.current.current();
             targetNpc?.id,
           );
         }
-        if (current() && committed && delivered) return clientTurnId;
+        if (!current()) return;
+        // 统一成功路径（正常发送 / 同 ID 断流重试都走到这里）：
+        // 只有 committed 才算落库；是否自动核对由 decideAutoVerify 按「目标 NPC 真回复且玩家收到」判定。
+        if (committed) {
+          const decision = decideAutoVerify(trace, actorId, utterance);
+          if (decision.autoVerify && utterance) {
+            autoVerifyRef.current?.(utterance, clientTurnId, decision.utteranceId ?? `utt_${clientTurnId}`);
+          }
+          return clientTurnId;
+        }
       } catch (e) {
         if (!current() || token.signal.aborted) return;
         if (isUnauthorized(e)) {
@@ -1353,6 +1373,7 @@ await runTurn(
             onRest={() => void restPhase()}
             v2Modes={convMode === "v2" ? v2Modes : undefined}
             onSendUtterance={convMode === "v2" ? sendV2Utterance : undefined}
+            onRegisterAutoVerify={convMode === "v2" ? registerAutoVerify : undefined}
             onAutoRound={convMode === "v2" ? autoRound : undefined}
             pendingLines={pendingLines}
             inside={insideSceneId}

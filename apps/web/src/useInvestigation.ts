@@ -12,6 +12,11 @@ export function useInvestigation(roomId: string, enabled: boolean) {
   const recent = useRef<ReturnType<typeof nextInquiry>>(undefined);
   const attempt = useRef<VerifyAttempt>(undefined);
   const submitting = useRef(false);
+  /** 当前房间：followUp 有 await，回来时必须确认还在同一个房间，避免换房后写到新房 */
+  const roomRef = useRef(roomId);
+  roomRef.current = roomId;
+  /** 已自动核对过的回合请求 ID（同一 clientTurnId 的重放不得重复判定/推进） */
+  const autoIssued = useRef(new Set<string>());
   const [view, setView] = useState<Investigation>();
   const [facts, setFacts] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -26,6 +31,7 @@ export function useInvestigation(roomId: string, enabled: boolean) {
   useEffect(() => {
     recent.current = undefined;
     attempt.current = undefined;
+    autoIssued.current = new Set();
     setView(undefined);
     setFacts([]);
     setError("");
@@ -87,20 +93,34 @@ export function useInvestigation(roomId: string, enabled: boolean) {
     });
   }
 
-  async function followUp(draft: UtteranceDraft, id: string) {
+  /**
+   * 定向发言成功结算后的自动核对（P1-1/P1-2/P1-3）。
+   * 调用方（App.dispatchConversationTurn）已经用真实 SSE 事件确认过「目标 NPC 回复且玩家收到」，
+   * 这里只负责读最新的调查视图、决定要不要发、以及用稳定 ID 去重。
+   * - `requestId`：`chat_<clientTurnId>`，服务端按房间+玩家+请求 ID 去重（重放直接恢复回执）；
+   * - `utteranceId`：玩家这一句的服务端稳定 ID，断流重试回放时不变（不用正文匹配）。
+   */
+  async function followUp(draft: UtteranceDraft, requestId: string, utteranceId?: string) {
+    const room = roomId;
     const signal = connection.current?.signal;
     if (!signal || signal.aborted || !view?.current || !draft.target || draft.mode !== "addressed") return;
+    // 同一回合只自动核对一次：断流重试会回放同一条 SSE，不能重复判定/推进。
+    if (autoIssued.current.has(requestId)) return;
     // 行走和对话会改变在场条件，不用发送前缓存的 ready。
-    const latest = await fetchStoryView(roomId, signal).catch(() => undefined);
-    if (!latest || signal.aborted || latest.step !== view.step) return;
-    const inquiry = nextInquiry(latest.investigation, draft, recent.current);
+    const latest = await fetchStoryView(room, signal).catch(() => undefined);
+    if (!latest || signal.aborted || roomRef.current !== room) return;
+    if (latest.step !== view.step) return;
+    const inquiry = nextInquiry(latest.investigation, draft, recent.current, utteranceId);
     recent.current = inquiry;
     if (!inquiry) return;
-    await run(async (s, step) => {
-      const result = await verifyStory(roomId, step, inquiry.text, inquiry.target, s, `chat_${id}`);
+    autoIssued.current.add(requestId);
+    const ok = await run(async (s, step) => {
+      const result = await verifyStory(room, step, inquiry.text, inquiry.target, s, `chat_${requestId}`);
       if (!s.aborted && result.accepted) recent.current = undefined;
       return result.accepted ? result : { ...result, facts: [] };
     });
+    // 换房/取消导致的 false 不算已核对，允许在新一轮重新判定；真失败保留占位，由玩家手动重试。
+    if (!ok && signal.aborted) autoIssued.current.delete(requestId);
   }
 
   function ending(choice: EndingChoice["id"]): Promise<boolean> {
