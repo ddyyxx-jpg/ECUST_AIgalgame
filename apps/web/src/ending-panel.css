@@ -1,0 +1,114 @@
+/* 结局选择 / 二次确认 / 回看（issue #181）——只服务 EndingPanel，不改既有按钮与调查区。 */
+
+.world-page .ending-panel {
+  flex: 0 0 auto;
+  margin: 0 12px 8px;
+  padding: 9px 10px 10px;
+  background: #fffdf6;
+  border: 2px solid var(--px-line-soft);
+  border-radius: 2px;
+  box-shadow: 2px 2px 0 var(--px-shadow);
+  color: var(--px-ink);
+  line-height: 1.5;
+}
+
+.world-page .ending-kicker {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--px-ink-soft);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.world-page .ending-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.world-page .ending-panel .ending-option {
+  flex: 1 1 calc(50% - 6px);
+  min-height: 34px;
+  padding: 5px 9px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* 选中态必须与未选中一眼可分：像素主题的按钮有 !important 底色，这里同样显式覆盖。 */
+.world-page .ending-panel .ending-option.active {
+  background: #fff2cd !important;
+  border-color: var(--px-accent) !important;
+  color: #3d2f1a !important;
+  box-shadow: inset 0 0 0 1px var(--px-accent), 2px 2px 0 var(--px-shadow) !important;
+}
+
+.world-page .ending-panel .ending-confirm {
+  margin-top: 8px;
+  padding: 8px 9px;
+  background: #fff2cd;
+  border: 1px solid var(--px-accent);
+  border-radius: 2px;
+}
+
+.world-page .ending-confirm-text {
+  margin: 0 0 7px;
+  color: #3d2f1a;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.world-page .ending-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.world-page .ending-confirm-actions .btn {
+  min-height: 34px;
+}
+
+.world-page .ending-confirm-actions .ending-confirm-submit {
+  flex: 1 1 120px;
+  font-weight: 700;
+}
+
+/* 成功或已恢复的收尾卡：不抢对话，只把结局名与正文放在纸面上。 */
+.world-page .ending-finale {
+  background: #fff6df;
+  border-color: var(--px-accent);
+}
+
+.world-page .ending-finale h3 {
+  margin: 0 0 4px;
+  color: #9a4a12;
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.world-page .ending-reply {
+  margin: 0;
+  color: var(--px-ink);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .world-page .ending-panel {
+    margin: 0 8px 6px;
+    padding: 8px;
+  }
+
+  .world-page .ending-panel .ending-option {
+    flex-basis: 100%;
+    min-height: 40px;
+  }
+
+  .world-page .ending-confirm-actions .btn {
+    flex: 1 1 100%;
+    min-height: 42px;
+  }
+}
