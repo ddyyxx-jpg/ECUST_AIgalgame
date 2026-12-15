@@ -70,15 +70,19 @@ import { appearanceById, loadScenarios } from "./scenarios.ts";
 import { loadLorebook, selectWorldInfo } from "./lorebook.ts";
 import { createDebugGate } from "./debug.ts";
 import { DeductionService } from "./deduction.service.ts";
+import { SocialService } from "./social.service.ts";
+import { RestService } from "./rest.service.ts";
+import { startStoryRoam, type StoryRoam } from "./story-roam.ts";
+import { WhispersService } from "./whispers.service.ts";
 import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-guard.ts";
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
 import { closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
-import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, type JevQuestions } from "./jev-client.ts";
+import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, resolveJevKey, type JevQuestions } from "./jev-client.ts";
 import { roomCapabilities } from "./room-capabilities.ts";
-import type { StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import { localRuleJudge, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -116,6 +120,8 @@ async function loadDirectors(dir: string): Promise<DialogueDirector[]> {
 
 /** 装配结果 = HTTP 层需要的 deps，另外把引擎内部件给测试/运维用（arbiter 不对外暴露成端点） */
 export type App = AppDeps & {
+  /** 剧情房 NPC 巡游 */
+  storyRoam: StoryRoam;
   arbiter: DefaultArbiter;
   memory: EventSourcedMemory;
   /** 调试面板口令门（GALGAME_DEBUG_PASSPHRASE 未配置时为 null，端点不注册） */
@@ -375,9 +381,13 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     ...(jevEndpoint ? { endpoint: jevEndpoint } : {}),
     timeoutMs: Number.isFinite(jevTimeout) && jevTimeout > 0 ? jevTimeout : DEFAULT_JEV_TIMEOUT_MS,
   });
-  const storyJudge: StoryJudge = {
-    decide: (context, questions) => jev.decide(context, questions as JevQuestions),
-  };
+  // 未配置 OPENROUTER_API_KEY / Jev key 文件时用本地规则判定（按线索关键词），保证离线可玩到结局；
+  // 配了 key 仍走 Jev 正式判定。
+  const hasJev = Boolean(resolveJevKey());
+  if (!hasJev) console.warn("[story] 未配置 OPENROUTER_API_KEY / Jev key：核对使用本地规则判定（覆盖本步关键词即可通过）");
+  const storyJudge: StoryJudge = hasJev
+    ? { decide: (context, questions) => jev.decide(context, questions as JevQuestions) }
+    : localRuleJudge();
 
   // 世界印象：用户投影（data/users/<id>/impressions.json），不写世界状态
   const impressions = new FileImpressions(path.join(path.resolve(cfg.dataDir), "users"), {
@@ -538,7 +548,10 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     policy: gossipPolicy, conversation: conversationPolicy, now,
     audit, auditPolicy, memory,
   });
-  // ---------------------------------------------------------------- dev/v2 群聊会话宿主（issue #89/#90）
+  // NPC 主动消息（P1）：时段推进后经 gossip 投递到玩家微信（不走模块 dryRun）
+const whispers = new WhispersService({ store, gossip });
+
+// ---------------------------------------------------------------- dev/v2 群聊会话宿主（issue #89/#90）
   // 场景文案来自 content/ 的地图数据 + 最近台词，不为氛围再开一次 LLM 调用；
   // 真正的说话/心理由 NpcAgent 各自调 LLM。#90：会话从 data/rooms/<roomId>/conversation-sessions.json
   // 恢复（独立文件、不进 EventLog）；坏档/缺档降级为新会话（旧会话 closed），不拖垮启动。
@@ -637,6 +650,8 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
 
   // 推理板动作（3.9.0）：直接调 deduction 模块工具，不进回合
   const deduction = new DeductionService({ store, arbiter, registry, modules, llm, dataDir: dataRoot });
+// 社交动作（3.12.0）：送礼/聊天，按钮触发，不进回合
+const social = new SocialService({ store, arbiter, registry, modules, llm });
 
   const map = new MapService({
     store,
@@ -681,6 +696,11 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     console.warn("[sim] GALGAME_DEBUG_SIM=1：会打印模型原文（含真名/剧情），只应在本地调试时使用");
   }
   simClock.start();
+  const storyRoam = startStoryRoam({
+    store, arbiter, roomActivity,
+    intervalMs: Number(process.env.GALGAME_STORY_ROAM_MS ?? 12_000),
+    warn: (m) => console.warn(m),
+  });
 
   // NPC 之间的环境闲聊：只产气泡（内存 TTL），不写世界状态、不进事件日志。
   const ambientChat = simPolicy?.ambientChat
@@ -726,6 +746,8 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
   if (simPolicy?.decision?.enabled) {
     console.info(`[sim] NPC 自由活动决策已启用：每拍最多 ${simPolicy.decision.maxPerBeat} 人，每 ${simPolicy.decision.intervalTicks} tick 一次`);
   }
+
+const rest = new RestService({ store, arbiter, modules, registry, map });
 
   const debugGate = createDebugGate(cfg.debugPassphrase ?? "");
 
@@ -775,9 +797,13 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
       ...(cfg.g4C2b === true ? { g4C2b: true } : {}),
     },
     deduction,
+    social,
+    rest,
+    whispers,
     turn,
     map,
     simClock,
+  storyRoam,
     roomActivity,
     settings,
     registry,
@@ -814,7 +840,18 @@ publicOrigin: cfg.publicOrigin,
     version: CONTRACT_VERSION,
     async createRoom(mode, userId, scenarioId) {
       const isClosedStacks = mode === "solo" && scenarioId === closedStacks.scenarioId;
-      const roomWorld = isClosedStacks ? closedStacks.setting : canon;
+      // 剧情房 = 7 名重要 NPC + canon 的 7 名普通 NPC（普通 NPC 只做氛围，不参与核对）
+  const storyRoomWorld = {
+    locs: closedStacks.setting.locs,
+    npcs: [
+      ...closedStacks.setting.npcs,
+      ...canon.npcs.filter((npc) => !closedStacks.setting.npcs.some((own) => own.id === npc.id)),
+    ],
+  };
+  const roomWorld: { locs: { id: string; name: string; exits?: string[] }[]; npcs: { id: string; name: string; locId?: string }[] } =
+    isClosedStacks ? storyRoomWorld : canon;
+  // 故事房从剧本第一个地点开场（如实验楼 305）；全局 startLoc 仍服务普通沙盒。
+  const roomStartLoc = isClosedStacks ? (closedStacks.setting.locs[0]?.id ?? startLoc) : startLoc;
       const roomId = `room_${now().toString(36)}${Math.floor(Math.random() * 1e3).toString(36)}`;
       // actorId 是服务端签发的房间内角色 id：客户端不得猜，建房返回值 + 存档以它为准。
       // 旧房间里的 plr_self 保持不动（兼容已有存档），新房间一律 plr_<8hex>。
@@ -854,7 +891,7 @@ publicOrigin: cfg.publicOrigin,
         });
       };
       for (const loc of roomWorld.locs) addSeed(loc.id, "loc", loc.name, true);
-      for (const npc of roomWorld.npcs) addSeed(npc.id, "npc", npc.name, true);
+      for (const npc of roomWorld.npcs) addSeed(npc.id, "npc", npc.name, true, isClosedStacks ? { ...defaultsFor("npc"), knows_name: true } : undefined);
       for (const f of isClosedStacks ? [] : canon.facts ?? []) addSeed(f.id, "fact", f.text, true);
       addSeed(actorId, "plr", "你", false);
 
@@ -890,17 +927,17 @@ publicOrigin: cfg.publicOrigin,
         }
       }
       for (const npc of roomWorld.npcs) {
-        const loc = npc.locId ?? startLoc;
+        const loc = npc.locId ?? roomStartLoc;
         ops.push({ op: "move.to", args: { actorId: npc.id, locId: loc }, reason: "初始位置" });
       }
-      ops.push({ op: "move.to", args: { actorId, locId: startLoc }, reason: "出生点" });
+      ops.push({ op: "move.to", args: { actorId, locId: roomStartLoc }, reason: "出生点" });
       // 开场就把"已经在出生点"的 NPC 放进在场列表：他们本来就在这儿，
       // 不该等下一次移动/推进才被玩家看见。
       const startPresent = [
         actorId,
-        ...roomWorld.npcs.filter((n) => (n.locId ?? startLoc) === startLoc).map((n) => n.id),
+        ...roomWorld.npcs.filter((n) => (n.locId ?? roomStartLoc) === roomStartLoc).map((n) => n.id),
       ];
-      ops.push({ op: "scene.set", args: { locId: startLoc, presentIds: startPresent }, reason: "开场" });
+      ops.push({ op: "scene.set", args: { locId: roomStartLoc, presentIds: startPresent }, reason: "开场" });
       if (isClosedStacks) ops.push(...startClosedStacks(actorId));
 
       // 通用房间的「陌生人」第一手记忆；《闭架》的身份/关系/场景由剧本投影提供，

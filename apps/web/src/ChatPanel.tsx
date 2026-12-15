@@ -7,6 +7,12 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hudStats } from "./hud-stats.ts";
+import InventoryPanel from "./InventoryPanel.tsx";
+import NpcDialogueBox from "./NpcDialogueBox.tsx";
+import { localPanelsOpen } from "./overlay-gate.ts";
+import { nearbyNpcs, type NearbyNpc } from "./inventory.ts";
+import { runSocial } from "./social-api.ts";
+import { runSleep } from "./sleep-api.ts";
 import type { ViewPatch, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import CampusMap from "./CampusMap.tsx";
 import CandidatePanel from "./CandidatePanel.tsx";
@@ -67,6 +73,8 @@ export interface ChatPanelProps {
   onInput: (value: string) => void;
   /** 提交行动；带上当前对话对象，服务端才知道你在跟谁说话 */
   onSend: (target?: { id: string; name: string } | null) => void;
+  /** 物品栏/NPC 面板的按钮动作：直接发一句指定文本（走 App 的 send，兼容 v1/v2） */
+  onQuickSend?: (text: string, target?: { id: string; name: string } | null) => void;
   /** 每回合结束后的快捷行动建议（点击即说出这句话）；空数组 = 不显示 */
   suggestions: SuggestionInput[];
   /** 提交候选行动；返回 send 的 Promise 时，数字键快选在 settle 后解除自锁（见 busyRef） */
@@ -130,6 +138,7 @@ export default function ChatPanel({
   input,
   onInput,
   onSend,
+  onQuickSend,
   suggestions,
   onPick,
   roomId,
@@ -159,6 +168,116 @@ export default function ChatPanel({
   /** 周围可说话的 NPC（由地图每 160ms 上报；对话/公开说都以它为门槛） */
   /** null = 地图还没上报（放行）；[] = 确实没人在旁边（拦） */
   const [nearby, setNearby] = useState<string[] | null>(null);
+  /** 星露谷式面板：物品栏 / 当前打开的 NPC 互动 */
+  const [invOpen, setInvOpen] = useState(false);
+  const [npcOpenId, setNpcOpenId] = useState<string | null>(null);
+  /** 点左上角地点/头像图标 → 画面中心弹出「当前调查」卡（原右侧 305 模板卡） */
+  const [caseOpen, setCaseOpen] = useState(false);
+  /** 最近打开过互动框的 NPC：点「交谈」时按顺序换下一个人，而不是永远第一个 */
+  const lastNpcOpenRef = useRef<string | null>(null);
+  /** "更多"动作面板：把场景类按钮收起来，保持底栏清爽 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
+  /** toast 淡出定时器：卸载时统一清理，避免 setState-after-unmount */
+  const toastTimersRef = useRef<number[]>([]);
+  const prevStateRef = useRef<WorldState | null>(null);
+  const prevRoomRef = useRef<string>("");
+
+  const playerId = state?.room.members.find((m) => m.role === "player")?.actorId ?? "";
+  const npcs: NearbyNpc[] = state && playerId ? nearbyNpcs(state, playerId) : [];
+  const npcOpen = npcOpenId ? (npcs.find((n) => n.id === npcOpenId) ?? null) : null;
+
+  useEffect(() => () => {
+    for (const id of toastTimersRef.current) window.clearTimeout(id);
+    toastTimersRef.current = [];
+  }, []);
+
+  const say = (text: string, target?: { id: string; name: string } | null) => {
+    onQuickSend?.(text, target ?? null);
+  };
+
+  /** 按钮动作优先走 3.12.0 端点；端点不可用时回退成自然语言回合（v1/v2 都能兜底） */
+  const socialAction = async (action: "gift" | "talk", args: { npcId?: string; itemId?: string }) => {
+    try {
+      const res = await runSocial(roomId, action, args);
+      const loc = state?.room.scene.locId;
+      if (loc) await onEnterScene(loc);
+      // #166 P2：展示接口返回的 facts（收礼反应/今日为何没变化），不再静默吞掉
+      if (res.facts?.length) {
+        const batch = res.facts.slice(0, 3).map((text, i) => ({ id: Date.now() + i, text }));
+        setToasts((cur) => [...cur, ...batch].slice(-4));
+        toastTimersRef.current.push(window.setTimeout(() => setToasts((cur) => cur.filter((x) => !batch.some((b) => b.id === x.id))), 3600));
+      }
+    } catch (e) {
+      setSpeakErr(e instanceof Error ? e.message : "社交操作失败");
+      // 提交状态不明（网络断开/响应丢失）：先静默核对一次状态，再让玩家决定是否重试
+      const loc = state?.room.scene.locId;
+      if (loc) void onEnterScene(loc);
+    }
+  };
+  const sceneLocId = state?.room.scene.locId ?? "";
+
+  /** 睡觉（3.13.0）：宿舍 + 傍晚/晚上才显示按钮；成功后静默同步到新一天 */
+  const sleepNow = async () => {
+    try {
+      await runSleep(roomId);
+      const loc = state?.room.scene.locId;
+      if (loc) await onEnterScene(loc);
+    } catch (e) {
+      setSpeakErr(e instanceof Error ? e.message : "睡觉失败");
+    }
+  };
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    const roomId = state?.room.id ?? "";
+    const sameRoom = prevRoomRef.current === roomId;
+    prevRoomRef.current = roomId;
+    prevStateRef.current = (state ?? null) as WorldState | null;
+    // 换房/回档时状态整体替换：不做差分会冒出一串无关提示
+    if (!prev || !state || !playerId || !sameRoom) return;
+    const out: string[] = [];
+    const labels: Record<string, string> = { money: "金钱", stamina: "体力", focus: "专注", hunger: "饥饿" };
+    for (const key of Object.keys(labels)) {
+      const b = prev.entities[playerId]?.attrs[key];
+      const a = state.entities[playerId]?.attrs[key];
+      const bv = typeof b === "number" ? b : 0;
+      const av = typeof a === "number" ? a : 0;
+      if (av !== bv) out.push(`${labels[key]} ${av > bv ? "+" : ""}${av - bv}`);
+    }
+    for (const id of state.room.scene.presentIds) {
+      if (id === playerId) continue;
+      const entity = state.entities[id];
+      if (!entity || entity.kind !== "npc") continue;
+      const b = prev.entities[id]?.attrs["affinity"];
+      const a = entity.attrs["affinity"];
+      const bv = typeof b === "number" ? b : 0;
+      const av = typeof a === "number" ? a : 0;
+      if (av !== bv) out.push(`${entity.name} 好感 ${av > bv ? "+" : ""}${av - bv}`);
+    }
+    const bm = prev.entities[playerId]?.attrs["story_marks"];
+    const am = state.entities[playerId]?.attrs["story_marks"];
+    if (typeof am === "string" && am !== bm) out.push("命痕更新");
+    if (out.length > 0) {
+      const batch = out.slice(0, 4).map((text, i) => ({ id: Date.now() + i, text }));
+      setToasts((cur) => [...cur, ...batch].slice(-4));
+      toastTimersRef.current.push(window.setTimeout(() => setToasts((cur) => cur.filter((x) => !batch.some((b) => b.id === x.id))), 3200));
+    }
+  }, [state, playerId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      const key = e.key.toLowerCase();
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (key !== "i") return;
+      if (overlayOpen || busy) return;
+      e.preventDefault();
+      setInvOpen((v) => !v);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [overlayOpen, busy]);
   /** 开口前的距离校验提示（说完一句或换方式就清掉） */
   const [speakErr, setSpeakErr] = useState<string | null>(null);
   /** 推理板是否展开 */
@@ -197,6 +316,8 @@ export default function ChatPanel({
   const [action, setAction] = useState("");
   /** 调查房：输入框切到"核对证据"，与普通 NPC 对话共用同一个输入框。 */
   const [verifyMode, setVerifyMode] = useState(false);
+  /** Phase 2：核对区独立输入（与聊天输入分离） */
+  const [verifyInput, setVerifyInput] = useState("");
   const [endingChoice, setEndingChoice] = useState<EndingChoice["id"] | null>(null);
   // 进房后用户尚未选择说话类型/输入内容时，不提前弹校验提示（避免一进房就报"请填写说话内容或动作"）
   const [v2Touched, setV2Touched] = useState(false);
@@ -312,6 +433,7 @@ export default function ChatPanel({
   // 换地点/切房后把旧对话对象清掉；只回收未显式选择的 addressed，显式方式保留。
   useEffect(() => {
     setTalking(null);
+    setNpcOpenId(null);
     setPendingTalk((current) => (
       current && pos?.locId && pos.locId !== current.locId ? null : current
     ));
@@ -321,6 +443,7 @@ export default function ChatPanel({
 
   useEffect(() => {
     setTalking(null);
+    setNpcOpenId(null);
     setPendingTalk(null);
     setSpeakErr(null);
     const next = modeAfterSceneChange(modeRef.current, modeExplicitRef.current, v2ModesRef.current ?? []);
@@ -359,13 +482,19 @@ export default function ChatPanel({
   useEffect(() => {
     if (!roomId) return;
     let alive = true;
-    getMap(roomId)
-      .then((m) => {
-        if (alive) setMap(m);
-      })
-      .catch(() => undefined);
+    const loadMap = () => {
+      getMap(roomId)
+        .then((m) => {
+          if (alive) setMap(m);
+        })
+        .catch(() => undefined);
+    };
+    loadMap();
+    // NPC 巡游：定时刷新 /map，让 loc 变化触发行走/入楼动画
+    const timer = window.setInterval(loadMap, 6000);
     return () => {
       alive = false;
+      window.clearInterval(timer);
     };
   }, [roomId, pos?.locId]);
 
@@ -384,6 +513,7 @@ export default function ChatPanel({
    */
   const speakBlocked = (target: { id: string; name: string } | null): string | null => {
     if (!v2Active) return null;
+    if (npcOpen) return null;
     // 只有「对某人说 / 私信」才需要身边有人。
     // broadcast 不拦：输入框同时用来执行行动（"去一食堂""看看书架"），
     // 拦了会让这些操作看起来点了没反应。
@@ -400,6 +530,39 @@ export default function ChatPanel({
     setSpeakErr(null);
     if (isInvestigation && v2Active && v2Modes) {
       setMode(modeAfterNpcPick(mode, modeExplicit, v2Modes));
+    }
+  };
+
+  useEffect(() => {
+    if (!caseOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setCaseOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [caseOpen]);
+
+  // 没有对话对象且玩家没有显式选方式时，自动切回公开说；避免输入框卡在“需要 @ 目标”
+  useEffect(() => {
+    if (talking || modeExplicit) return;
+    const next = modeAfterSceneChange(modeRef.current, false, v2ModesRef.current ?? []);
+    if (next !== null) setMode(next);
+  }, [talking, mode, modeExplicit, v2Modes]);
+
+  const openNpcBox = (id: string) => {
+    lastNpcOpenRef.current = id;
+    setNpcOpenId(id);
+    setMoreOpen(false);
+    setSpeakErr(null);
+    const npc = npcs.find((n) => n.id === id);
+    if (npc) {
+      setTalking({ id: npc.id, name: npc.name });
+      setV2Touched(true);
+      // 无论从地图点还是「交谈」打开，都切到 addressed，保证发送时带 target
+      setMode(modeAfterNpcPick(mode, modeExplicit, v2Modes ?? []));
     }
   };
 
@@ -436,14 +599,18 @@ export default function ChatPanel({
     if (plan.kind === "present") {
       // 必须走到身边才能开口：nearby 由地图按 TALK_DIST 判定后上报（空数组 = 还没上报，放行）
       if (nearby !== null && !nearby.includes(id)) {
+        setTalking(null);
+        setNpcOpenId(null);
         setBlocked({ kind: "tooFar", id, name: plan.npc.name || fallbackName, reason: "离得有点远，走近一点再说话" });
         return;
       }
       setBlocked(null);
       selectPresentNpc({ id: plan.npc.id, name: plan.npc.name || fallbackName });
+      openNpcBox(plan.npc.id);
       return;
     }
     setTalking(null);
+    setNpcOpenId(null);
     if (plan.kind === "unlocatable") {
       setBlocked({ kind: "unlocatable", id, name: plan.name, reason: plan.reason });
       return;
@@ -537,7 +704,8 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         selected: talking ? { id: talking.id, name: talkingName } : null,
         presence: {
           presentIds: state ? state.room.scene.presentIds : null,
-          nearbyIds: nearby,
+          // 互动框打开时只按“同场景在场”判定，避免 NPC 走动/位置微调让目标突然不可用
+          nearbyIds: npcOpen ? null : nearby,
         },
       })
     : null;
@@ -552,7 +720,9 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   const v2Check = v2Active && v2Modes
     ? (investigationComposer ? investigationComposer.validation : validateUtteranceDraft(draft, v2Modes))
     : { ok: true };
-  const verifyActive = isInvestigation && verifyMode;
+  // Phase 2：核对区独立成卡，聊天输入不再兼作核对模式
+  const verifyActive = false;
+  const verifyReady = Boolean(investigation.view?.verify?.ready);
   const submitDisabled = dockBusy || !state || (verifyActive
     ? !input.trim() || !investigation.view?.current
     : !v2Check.ok);
@@ -636,7 +806,8 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
       const index = candidateKeyIndex(
         { key: e.key, repeat: e.repeat, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey },
         {
-          overlayOpen,
+          // 局内面板（背包/NPC/日志/更多）打开时数字键不能穿透成候选快选（#166 P2-7）
+          overlayOpen: overlayOpen || localPanelsOpen({ invOpen, npcOpenId, moreOpen }),
           busy: busyRef.current,
           ready: Boolean(state),
           count: candidates.length,
@@ -658,7 +829,44 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [candidates, state, overlayOpen, talking, talkingName, onPick, activateCandidate]);
+}, [candidates, state, overlayOpen, invOpen, npcOpenId, moreOpen, talking, talkingName, onPick, activateCandidate]);
+
+  // 「更多」二级菜单分组：按地点/时段动态显示
+  const canShop = sceneLocId === "loc_canteen" || sceneLocId === "loc_library";
+  const canWork = canShop;
+  const canStudy = sceneLocId === "loc_library" || sceneLocId.startsWith("loc_teaching") || sceneLocId === "loc_lab_25";
+  const canQuiz = sceneLocId === "loc_teaching_1" || sceneLocId === "loc_library" || sceneLocId.startsWith("loc_lab");
+  const canClue = canQuiz;
+  const canSleep = sceneLocId === "loc_dorm3" && (state?.clock.phase === "evening" || state?.clock.phase === "night");
+  /** 在 NPC 互动框里直接对选中 NPC 说话（回车/发送），与底部输入框同一提交路径 */
+  const sendDialogChat = () => {
+    if (!state || !talking || busy || !input.trim()) return;
+    if (v2Active && onSendUtterance) {
+      if (!v2Check.ok) {
+        setSpeakErr(v2Check.reason ?? "这句话现在还不能发送");
+        return;
+      }
+      const block = investigationComposer ? null : speakBlocked({ id: talking.id, name: talkingName });
+      if (block) {
+        setSpeakErr(block);
+        return;
+      }
+      setSpeakErr(null);
+      onSendUtterance(draft);
+      setAction("");
+      return;
+    }
+    onSend({ id: talking.id, name: talkingName });
+  };
+  /** 提交独立核对框的内容（不再借用聊天输入框） */
+  const submitVerify = () => {
+    const text = verifyInput.trim();
+    if (!text || dockBusy || !state) return;
+    const target = talking?.id ?? investigation.view?.current?.target;
+    void investigation.verify(text, target).then((res) => {
+      if (res.accepted) setVerifyInput("");
+    });
+  };
 
   return (
     <div className="world-page">
@@ -694,7 +902,15 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         )}
         <div className="world-hud-left">
           <MiniMap roomId={roomId} locId={pos?.locId ?? ""} onOpen={onOpenMap} />
-          <div className="hud-place">
+          <button
+            type="button"
+            className={`hud-place${isInvestigation && investigation.view ? " hud-place-btn" : ""}`}
+            onClick={() => {
+              if (isInvestigation && investigation.view) setCaseOpen(true);
+            }}
+            title={isInvestigation && investigation.view ? "点击查看当前调查：305 里的空模板" : undefined}
+            aria-label={isInvestigation && investigation.view ? "查看当前调查" : undefined}
+          >
             {heroId && (
               <img
                 className="hud-face"
@@ -707,9 +923,13 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             )}
             <div>
               <strong>{pos?.name ?? "—"}</strong>
-              {!isInvestigation && <span>{state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : "—"}</span>}
+              {isInvestigation && investigation.view ? (
+                <span className="hud-case-hint">{investigation.view.completed}/{investigation.view.total} · 调查 ▸</span>
+              ) : !isInvestigation ? (
+                <span>{state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : "—"}</span>
+              ) : null}
             </div>
-          </div>
+          </button>
         </div>
 
         <div className="world-hud-right">
@@ -786,19 +1006,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             )}
           </div>
           <div className="dock-tools">
-            {!isInvestigation && <button
-              type="button"
-              className="btn ghost dock-fold"
-              onClick={() => {
-                // 打开时自动拉一次最新快照：别的 tab/回合改了线索也能看到（目前没有推送通道，见 docs/13）
-                if (!boardOpen) void deductionAction({ action: "board" });
-                setBoardOpen((v) => !v);
-              }}
-              aria-pressed={boardOpen}
-              title="打开推理板：看线索、推导、提交指控"
-            >
-              推理板
-            </button>}
             <button
               type="button"
               className={`btn ghost dock-fold${tts ? " on" : ""}`}
@@ -873,16 +1080,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           {waitingForInterjection && <BubbleLine kind="system" text="对方说完了，等你插话…" />}
         </div>
 
-        {investigation.view && <InvestigationHud view={investigation.view} />}
-        {investigation.view?.verify && (
-          <div className="investigation-verify" role="status">
-            {investigation.view.verify.ready
-              ? investigation.view.step === "t3"
-                ? "可以分次核对；普通聊天不会判定。只有紧邻当前对象的一次公开直问可能作为追问上下文；点“核对证据”提交这次要核对的内容。"
-                : "证据已经齐了：点“核对证据”，把这次要核对的事实说清楚。"
-              : `还缺：${investigation.view.verify.missing.map((entry) => entry.name).join("、") || "当前场景/在场条件"}`}
-          </div>
-        )}
         {investigation.lastVerify && investigation.lastVerify.step === investigation.view?.step && (
           <div className={`investigation-verify-result ${investigation.lastVerify.phase}`} role="status" aria-live="polite">
             <span>{investigation.lastVerify.message}</span>
@@ -904,7 +1101,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                       accepted: res.accepted,
                       completedStep: res.completedStep,
                     })) {
-                      onInput("");
+                      onInput(""); setVerifyInput("");
                     }
                   });
                 }}
@@ -961,16 +1158,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           </div>
         )}
 
-        {candidates.length > 0 && (
-          <aside className="dock-rail" aria-label="备选行动">
-            <CandidatePanel
-              candidates={candidates}
-              disabled={busy}
-              ready={Boolean(state)}
-              onActivate={activateCandidate}
-            />
-          </aside>
-        )}
 
         {blocked && (
           <div className={`scene-notice${blocked.kind === "unlocatable" ? " unlocatable" : ""}`}>
@@ -1037,27 +1224,10 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             )}
           </div>
         )}
-        {v2Active && investigationComposer && !verifyActive && (
-          <div
-            className="v2-effective-sender"
-            role="status"
-            aria-live="polite"
-            data-mode={investigationComposer.mode}
-            data-target={investigationComposer.target?.id ?? ""}
-          >
-            说话方式：{investigationComposer.modeInfo?.label ?? investigationComposer.mode} ·{" "}
-            {investigationComposer.target ? `对象：${investigationComposer.target.name}` : "无对话对象"}
-          </div>
-        )}
         {/* 本地校验提示：与引擎规则一致，拦在提交前；进房未交互时不提前打扰（等用户先动一下） */}
         {speakErr && (
           <div className="v2-hint" role="alert">
             {speakErr}
-          </div>
-        )}
-        {v2Active && v2Touched && !v2Check.ok && (
-          <div className="v2-hint" role="status">
-            {v2Check.reason}
           </div>
         )}
         {zeroActionPoints && onRest && (
@@ -1067,7 +1237,64 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               推进时段
             </button>
           </div>
+)}
+        {(() => {
+          const a = state?.entities[playerId]?.attrs ?? {};
+          return (typeof a["quiz_q"] === "string" && a["quiz_q"] !== "") || (typeof a["puzzle_q"] === "string" && a["puzzle_q"] !== "");
+        })() && (
+          <div className="px-verb-bar" aria-label="答题选项">
+            <span className="px-quick-empty">选答案：</span>
+            {["A", "B", "C", "D"].map((letter) => (
+              <button key={letter} type="button" className="px-verb" onClick={() => say(`选${letter}`)} disabled={busy}>
+                {letter}
+              </button>
+            ))}
+          </div>
         )}
+        {isInvestigation && investigation.view?.current && (!investigation.view.endings || investigation.view.endings.length === 0) && (
+          <div className="px-verify-box" role="group" aria-label="核对证据">
+            <div className="px-verify-head">
+              <strong>核对证据</strong>
+              <span className="px-verify-status">
+                {verifyReady ? "证据齐了：把这次要核对的事实说清楚（普通聊天不会触发判定）。" : `还缺：${investigation.view.verify?.missing.map((entry) => entry.name).join("、") || "当前场景/在场条件"}`}
+              </span>
+            </div>
+            <div className="px-verify-row">
+              <input
+                value={verifyInput}
+                onChange={(e) => setVerifyInput(e.target.value)}
+                placeholder="输入这次要核对的话：把时间、地点、证据或对方的说法说清楚…"
+                disabled={dockBusy || !state || !verifyReady}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    submitVerify();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn primary"
+                onClick={submitVerify}
+                disabled={dockBusy || !state || !verifyInput.trim() || !investigation.view?.current || !verifyReady}
+              >
+                提交核对
+              </button>
+            </div>
+            {!verifyReady && <div className="px-verify-hint">先按线索完成上述条件，再回来核对。</div>}
+          </div>
+        )}
+        {candidates.length > 0 && (
+          <div className="candidate-row" aria-label="候选行动">
+            <CandidatePanel
+              candidates={candidates}
+              disabled={busy}
+              ready={Boolean(state)}
+              onActivate={activateCandidate}
+            />
+          </div>
+        )}
+        {!npcOpen && (
         <form
           className="composer"
           onSubmit={(e) => {
@@ -1083,7 +1310,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                   accepted: res.accepted,
                   completedStep: res.completedStep,
                 })) {
-                  onInput("");
+                  onInput(""); setVerifyInput("");
                 }
               });
               return;
@@ -1163,24 +1390,134 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               disabled={dockBusy || !state}
             />
           )}
-          {isInvestigation && (
-            <button
-              type="button"
-              className={`btn verify-toggle${verifyActive ? " active" : ""}`}
-              aria-pressed={verifyActive}
-              title="显式提交证据核对；普通聊天不会触发判定"
-              onClick={() => setVerifyMode((value) => !value)}
-              disabled={dockBusy || !investigation.view?.current}
-            >
-              核对证据
-            </button>
+        <div className="px-verb-wrap px-more-inline">
+          <button
+            type="button"
+            className={`px-verb px-verb-more${moreOpen ? " open" : ""}`}
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-expanded={moreOpen}
+            aria-haspopup="menu"
+            title="更多动作：观察、交谈、推理板、校园活动、背包"
+          >
+            更多 {moreOpen ? "▴" : "▾"}
+          </button>
+          {moreOpen && (
+            <>
+              <div className="px-more-backdrop" onClick={() => setMoreOpen(false)} />
+              <div className="px-more-panel" role="menu" aria-label="更多动作">
+                <div className="px-more-group">
+                  <div className="px-more-title">调研</div>
+                  <div className="px-more-grid">
+                    <button type="button" className="px-more-item" onClick={() => { say("看看周围"); setMoreOpen(false); }} disabled={busy}>观察</button>
+                    <button type="button" className="px-more-item" onClick={() => { setBoardOpen(true); setMoreOpen(false); }} disabled={busy}>推理板</button>
+                    {canClue && (
+                      <button type="button" className="px-more-item" onClick={() => { say("拼线索"); setMoreOpen(false); }} disabled={busy}>拼线索</button>
+                    )}
+                  </div>
+                </div>
+                <div className="px-more-group">
+                  <div className="px-more-title">校园</div>
+                  <div className="px-more-grid">
+                    {canShop && (
+                      <button type="button" className="px-more-item" onClick={() => { say("看看小店"); setMoreOpen(false); }} disabled={busy}>买东西</button>
+                    )}
+                    {canWork && (
+                      <button type="button" className="px-more-item" onClick={() => { say(sceneLocId === "loc_library" ? "整理书架" : "帮忙跑腿"); setMoreOpen(false); }} disabled={busy}>兼职</button>
+                    )}
+                    {canStudy && (
+                      <button type="button" className="px-more-item" onClick={() => { say("自习"); setMoreOpen(false); }} disabled={busy}>自习</button>
+                    )}
+                    {canQuiz && (
+                      <button type="button" className="px-more-item" onClick={() => { say("课堂小测"); setMoreOpen(false); }} disabled={busy}>答题</button>
+                    )}
+                    <button type="button" className="px-more-item" onClick={() => { say("回宿舍休息"); setMoreOpen(false); }} disabled={busy}>回宿舍</button>
+                    {canSleep && (
+                      <button type="button" className="px-more-item" onClick={() => { void sleepNow(); setMoreOpen(false); }} disabled={busy}>睡觉</button>
+                    )}
+                  </div>
+                </div>
+                <div className="px-more-group">
+                  <div className="px-more-title">角色</div>
+                  <div className="px-more-grid">
+                    {npcs.length > 0 && (
+                      <button
+                        type="button"
+                        className="px-more-item"
+                        onClick={() => {
+                          const near = npcs.filter((n) => nearby === null || nearby.includes(n.id));
+                          const list = near.length > 0 ? near : npcs;
+                          const next = list[(list.findIndex((n) => n.id === lastNpcOpenRef.current) + 1) % list.length]!;
+                          const pick = (talking ? list.find((n) => n.id === talking.id) : undefined) ?? next;
+                          openNpcBox(pick.id);
+                          setMoreOpen(false);
+                        }}
+                        disabled={busy}
+                      >交谈</button>
+                    )}
+                    <button type="button" className="px-more-item" onClick={() => { setInvOpen(true); setMoreOpen(false); }} disabled={!state || busy}>背包</button>
+                  </div>
+                </div>
+              </div>
+            </>
           )}
+        </div>
           <button type="submit" disabled={submitDisabled}>
             {verifyActive ? "提交核对" : "行动"}
           </button>
         </form>
+        )}
         </div>
       </div>
-    </div>
+      {toasts.length > 0 && (
+        <div className="px-toast-stack" aria-live="polite">
+          {toasts.map((x) => (
+            <div key={x.id} className="px-toast">{x.text}</div>
+          ))}
+        </div>
+      )}
+      {state && invOpen && (
+        <InventoryPanel
+          state={state}
+          actorId={playerId}
+          npcs={npcs}
+          busy={busy}
+          onClose={() => setInvOpen(false)}
+          onGift={(item, npc) => {
+            setInvOpen(false);
+            void socialAction("gift", { npcId: npc.id, itemId: item.entityIds[0] });
+          }}
+        />
+      )}
+      {caseOpen && investigation.view && (
+        <div className="case-modal-overlay" role="dialog" aria-modal="true" aria-label="当前调查：305 里的空模板" onClick={() => setCaseOpen(false)}>
+          <div className="case-modal" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="case-modal-close" onClick={() => setCaseOpen(false)} aria-label="关闭">×</button>
+            <InvestigationHud view={investigation.view} />
+            <div className="case-modal-foot">点击空白处或按 Esc 关闭 · 核对证据仍在下方面板</div>
+          </div>
+        </div>
+      )}
+      {npcOpen && (
+        <NpcDialogueBox
+          key={npcOpen.id}
+          npc={npcOpen}
+          lines={lines}
+          busy={busy}
+          input={input}
+          onInput={onInput}
+          onSend={sendDialogChat}
+          sendDisabled={submitDisabled || !input.trim()}
+          onTalk={(npc) => {
+            // 打招呼只加好感，不关闭面板；继续在输入框里打字即可
+            void socialAction("talk", { npcId: npc.id });
+          }}
+          onGift={() => {
+            setNpcOpenId(null);
+            setInvOpen(true);
+          }}
+          onClose={() => setNpcOpenId(null)}
+          onCloseAll={() => setNpcOpenId(null)}
+        />
+      )}    </div>
   );
 }

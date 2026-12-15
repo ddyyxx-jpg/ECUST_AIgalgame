@@ -1,5 +1,5 @@
 /**
- * 《闭架》显式“核对证据”判定：一次提交至多一次 Jev 调用。
+ * 《组会前夜》显式“核对证据”判定：一次提交至多一次 Jev 调用。
  *
  * 业务规则不写进引擎：题目、必需事实、证据可见性都来自剧本数据；本文件只把
  * 当前步骤的合法视角拼成题目，并把模型答案收窄成 accept/reject。
@@ -89,7 +89,7 @@ export function verifyClosedStacksPreflight(
   player: Entity,
   input: { step: string; target?: string; text: string },
 ): ClosedVerifyPreflightResult {
-  if (!hasClosedStacks(player)) return { ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。", retryable: false };
+  if (!hasClosedStacks(player)) return { ok: false, code: "E_PRECONDITION", message: "这个房间没有《组会前夜》调查。", retryable: false };
   const { step, index, ending } = closedProgress(player);
   const task = closedTasks[index];
   if (ending || !task) return { ok: false, code: "E_PRECONDITION", message: "调查已经结束。", retryable: false };
@@ -175,7 +175,7 @@ export function buildVerifyQuestions(
     verdict: {
       type: "choice",
       instructions:
-        `玩家正在《闭架》第 ${taskNumber} 步「${task.title}」中${audience}核对证据。` +
+        `玩家正在《组会前夜》第 ${taskNumber} 步「${task.title}」中${audience}核对证据。` +
         "判断玩家原话是否基于可见证据，完整表达要核对或询问的内容。" +
         "玩家只需要说出自己已经看到的事实并提出问题，不需要预先说出只有对方才知道的答案；" +
         "合理求证不等于猜测。要核对的内容是：" + task.verify.claims.join("；") + "。",
@@ -211,7 +211,32 @@ function buildContext(
     evidence: evidence.map((entry) => ({ id: entry.id, name: entry.name, text: entry.text })),
     knownEvidence: knownEvidence.map((entry) => ({ id: entry.id, name: entry.name, text: entry.text })),
     background,
+    claims: task.verify.claims,
+    keywords: task.gateGroups,
     playerStatement: text,
+  };
+}
+
+/**
+ * 本地规则判定（无 Jev/OpenRouter key 时的兜底）：
+ * 只看“陈述是否覆盖本步 gateGroups 的每组关键词”+ 最短长度；保证离线也能玩到结局。
+ * 有 Jev key 时仍走 Jev（bootstrap 按 resolveJevKey 选择）。
+ */
+export function localRuleJudge(): StoryJudge {
+  return {
+    async decide(context, _questions) {
+      const text = String(context.playerStatement ?? "");
+      const groups = (Array.isArray(context.keywords) ? context.keywords : []) as string[][];
+      const useful = groups.filter((g) => Array.isArray(g) && g.length > 0);
+      const hit = useful.filter((g) => g.some((k) => typeof k === "string" && k.length > 0 && text.includes(k))).length;
+      const accept = text.trim().length >= 6 && (useful.length === 0 || hit === useful.length);
+      return {
+        answers: {
+          verdict: { choice: accept ? "accept" : "reject", probabilities: { accept: accept ? 0.9 : 0.1 } },
+          complete: { noul: accept ? 0.9 : 0.2 },
+        },
+      } as never;
+    },
   };
 }
 
@@ -224,7 +249,7 @@ export function proposeAccepted(
 ): Proposal[] {
   const proposals: Proposal[] = [];
   const next = closedTasks[closedTasks.findIndex((entry) => entry.id === task.id) + 1];
-  if (next) proposals.push({ op: "attr.set", args: { entityId: player.id, key: keys.step, value: next.id }, by: "mod.story", reason: "《闭架》核对通过" });
+  if (next) proposals.push({ op: "attr.set", args: { entityId: player.id, key: keys.step, value: next.id }, by: "mod.story", reason: "《组会前夜》核对通过" });
   const merged = mergeIds(player.attrs["story_evidence"], task.yield);
   if (merged !== String(player.attrs["story_evidence"] ?? "")) {
     proposals.push({ op: "attr.set", args: { entityId: player.id, key: "story_evidence", value: merged }, by: "mod.story", reason: "取得新证据" });
