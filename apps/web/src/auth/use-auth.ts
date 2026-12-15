@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchAuthStatus, fetchMe, logout as logoutRequest } from "./api-auth.ts";
 import type { AuthStatus, AuthUser } from "./api-auth.ts";
-import { setVisitorId } from "./http.ts";
+import { setVisitorId } from "../http.ts";
 import { enterVisitorStorage, signOutVisitorStorage, visitorIdForRestore } from "./visitor-storage.ts";
 
 export interface AuthGate {

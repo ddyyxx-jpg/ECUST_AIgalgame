@@ -4,13 +4,13 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { AuthService } from "./auth.ts";
-import { dailyLimitFor } from "./auth-store.ts";
-import type { TurnLedger } from "./quota.ts";
+import type { AuthService } from "../auth.ts";
+import { dailyLimitFor } from "../auth-store.ts";
+import type { TurnLedger } from "../quota.ts";
 import type { AdminAction, AdminLog } from "./admin-log.ts";
 import { AdminTokenGate } from "./admin-token.ts";
 import type { TokenVerdict } from "./admin-token.ts";
-import { adminTokenOf } from "./room-guard.ts";
+import { adminTokenOf } from "../room-guard.ts";
 
 export interface AdminDeps {
   auth: AuthService;
@@ -194,7 +194,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
   app.get("/api/v1/admin/quota", async (req, reply) => {
     if (!guard(req, reply)) return reply;
     const q = req.query as { userId?: string; state?: string };
-    const state = q.state as import("./quota.ts").LedgerState | undefined;
+    const state = q.state as import("../quota.ts").LedgerState | undefined;
     // skippedLines > 0：上次崩溃留下不可解析行，幂等/对账可能缺记录，需人工确认
     return { ok: true, entries: deps.ledger.list({ userId: q.userId, state }), skippedLines: deps.ledger.skippedLines };
   });
