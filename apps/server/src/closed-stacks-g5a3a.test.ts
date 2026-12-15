@@ -14,6 +14,7 @@ import {
 import {
   JIN, LU, T7_OLD_TEXT, T7_TESTIMONY, T8_TESTIMONY, T8_TEXT, reachT7,
 } from "./closed-stacks-g5a3a.fixture.ts";
+import { closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 
 let dataDir = "";
 let f: Fx | undefined;
@@ -77,12 +78,13 @@ describe("G5a-3a t7/t8 红测（先写后修）", () => {
     const viewT7 = (await get(f, `${f.path}/story`)).json<{
       step: string;
       investigation: {
-        current: { detail: string; clue: string; target: string };
+        current: { title: string; detail: string; clue: string; target: string };
         evidence: Array<{ id: string }>;
         journal: string[];
       };
     }>();
     expect(viewT7.step).toBe("t7");
+    expect(viewT7.investigation.current.title).toBe("问旧书商收书线索");
     expect(viewT7.investigation.current.detail).toContain("旧书市场");
     expect(viewT7.investigation.current.detail).toContain("四库全书总目");
     expect(viewT7.investigation.current.detail).not.toContain("旧西装");
@@ -128,22 +130,28 @@ describe("G5a-3a t7/t8 红测（先写后修）", () => {
     const viewT8 = (await get(f, `${f.path}/story`)).json<{
       step: string;
       investigation: {
-        current: { detail: string; clue: string; target: string };
+        current: { title: string; detail: string; clue: string; target: string };
         evidence: Array<{ id: string }>;
         journal: string[];
       };
     }>();
     expect(viewT8.step).toBe("t8");
+    expect(viewT8.investigation.current.title).toBe("问夜班保安目击");
     expect(viewT8.investigation.current.detail).toContain("监控");
-    expect(viewT8.investigation.current.detail).toContain("侧门");
+    expect(viewT8.investigation.current.detail).toContain("操场侧门");
+    expect(viewT8.investigation.current.detail).not.toContain("书车");
+    expect(viewT8.investigation.current.detail).not.toContain("体育场");
     expect(viewT8.investigation.current.detail).not.toContain("推书车");
     expect(viewT8.investigation.current.clue).not.toContain("离岗");
     expect(viewT8.investigation.current.clue).not.toContain("旧西装");
     expect(viewT8.investigation.current.clue).not.toContain("闭架库方向");
+    expect(viewT8.investigation.current.clue).not.toContain("书车");
     expect(viewT8.investigation.current.target).toBe(LU);
     expect(viewT8.investigation.evidence.map((entry) => entry.id)).toContain("ev_old_books");
     expect(JSON.stringify(viewT8.investigation.journal)).toContain("旧西装");
     expect(JSON.stringify(viewT8.investigation.journal)).toContain("10 月 20 日");
+    expect(JSON.stringify(viewT8.investigation.journal)).toContain("夜班保安在操场侧门");
+    expect(JSON.stringify(viewT8.investigation.journal)).not.toContain("体育场侧门");
 
     const t8 = await chat(f, T8_TEXT, "g5a3a-auto-t8", { target: LU });
     expect(t8.statusCode, t8.body).toBe(200);
@@ -181,6 +189,27 @@ describe("G5a-3a t7/t8 红测（先写后修）", () => {
     expect(viewT9.investigation.current.detail).toContain("馆长");
     expect(viewT9.investigation.evidence.map((entry) => entry.id)).toContain("ev_guard_sighting");
   }, 120_000);
+
+  it("t7/t8 旧 schema 字段只留非判定占位，可见引导不泄未来事实", () => {
+    const t7 = closedTasks.find((task) => task.id === "t7")!;
+    const t8 = closedTasks.find((task) => task.id === "t8")!;
+    for (const task of [t7, t8]) {
+      const legacy = JSON.stringify({ gateGroups: task.gateGroups, verify: task.verify });
+      expect(legacy).toContain("非判定占位");
+      expect(legacy).toContain("生产判定以步骤 profile");
+      expect(legacy).not.toContain("10 月 20");
+      expect(legacy).not.toContain("旧西装");
+      expect(legacy).not.toContain("推车");
+      expect(legacy).not.toContain("书车");
+      expect(legacy).not.toContain("遗漏任一");
+    }
+    expect(t7.failHint).not.toContain("旧书商只报");
+    expect(t8.failHint).not.toContain("保安说");
+    expect(t8.reason).not.toContain("巡逻");
+    expect(t8.detail).toContain("操场侧门");
+    expect(t8.detail).not.toContain("体育场");
+    expect(t8.title).not.toContain("书车");
+  });
 
   it("自动 t7→重启同 ID 零增量/改文 409→显式 t8 重放与改文冲突", async () => {
     dataDir = await mkdtemp(join(tmpdir(), "g5a3a-restart-"));

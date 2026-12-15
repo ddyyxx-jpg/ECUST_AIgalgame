@@ -1,9 +1,15 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-3a 补正（t7/t8 可见引导与旧 schema 占位）
+
+- 修正上次 G5a-3a 报告/数据的遗漏：t7/t8 的 `verify.claims` 之前仍保留旧判定文案（t7 含 10 月 20 日、t8 含推车方向并写“遗漏任一”）；现按既有 schema 改为明确非判定用的中性占位，注明生产真源是步骤 profile，legacy 已被 profile 拒绝、不重开；`gateGroups` 同步改为中性占位。旧版红测保持独立（仍用旧问法与旧响应），不依赖这些字段。
+- t7 标题去除未披露的“名册”字样（问旧书商收书线索）；t8 标题改为“问夜班保安目击”，detail/reason/clue 只保留监控缺口与 18:10 操场侧门目击方向，不提示书车事实、不暗示在岗巡逻；t7/t8 `failHint` 不再伪造 NPC 已说过的话。t7 `reveal` 的体育场侧门统一为操场侧门；已核对 GET /story 与上一任务 reveal，t6 无旧书市场提前披露，t7 无账本日期/旧西装提前显示，t8 无书车/离岗/方向/旧西装提前显示；未改真相、已交付证词、gateReply 或正式交付事实。
+- 定向补充 `closed-stacks-g5a3a.test.ts` 对 t7/t8 标题、detail/clue/reason/failHint、旧 schema 占位、GET /story 与 journal 的可见/不可见断言；`closed-stacks-step-judge.test.ts` 等共享 `claims` 的既有测试仍由假判定器接受。`docs/14-G4自动剧情接入.md` 与 G5a-3a CHANGELOG 口径同步修正。
+
 ## 未发布 — 闭架 G5a-3a（t7/t8 对话推进与可见引导对齐）
 
 - 新增 t7（老赵/一食堂小卖部）与 t8（老孙/操场侧门）步骤判定 profile，复用严格 `decodeT12Answers`、`verdict`/`complete` 题形与 0.60/0.50 阈值：t7 认可询问收过馆里的书/《四库全书总目》、卖书人特征或旧书账本记录任一方向；t8 认可询问监控缺口（18:00–18:10 十分钟）或 18:10 在侧门看见谁/什么任一方向；不要求预知装束、账本日期、推车方向、离岗等未披露答案。错前提/未经证实断言（如 t7“你上周偷了那本书”、t8“18:10 在岗巡逻/看见陈默推书车/监控没缺”）即使带问号也不算；否定/撤销、关键词堆砌、无关、只问价/是否认识某人等不算；题面不泄正式证词原句。
-- t7/t8 `tasks.json` 的 `clue`/`detail`/`reason`/`failHint`/`gateGroups`/`verify.claims` 对齐“任一方向即可、不预知答案”，移除离岗抽烟等提前泄露；`testimony`/`reveal`/`gateReply` 的事实与真相不变。`knowledge.json` 老赵 `normal`/`guidance` 与老孙 `normal`/`guidance`/`partial` 的引导句改为中性二选一/三选一提示，未改 secret/withheld/formal/permit。
+- t7/t8 `tasks.json` 的 `clue`/`detail`/`reason`/`failHint` 对齐“任一方向即可、不预知答案”，移除离岗抽烟等提前泄露；旧 schema 字段 `gateGroups`/`verify.claims`/`verify.reject` 改为明确非判定用的中性占位（生产真源是步骤 profile，legacy 不重开；详见 G5a-3a 补正）；`testimony`/`reveal`/`gateReply` 的事实与真相不变。`knowledge.json` 老赵 `normal`/`guidance` 与老孙 `normal`/`guidance`/`partial` 的引导句改为中性二选一/三选一提示，未改 secret/withheld/formal/permit。
 - 自动与显式复用 G5a profile 链路：`g4C2b=true` 下 t7/t8 走 pending→一次 Jev→EventLog prior/state 复核→complete 才挂正式逐字许可→受限写原子终批（台词+step/证据/证词/双方记忆+v2 自动成功记录）；显式 `/story/verify` 走同一判定与前置/历史校验，继续写 v1 回执；`g4B2=true` 单独仍只处理 t3；t3 冻结题面/阈值/历史/v2 回执、t6 无目标显式推理、默认关闭/配置面/引擎/公开契约/SSE/Web/静态提示词版本均未变。
 - 新增 `closed-stacks-g5a3a.fixture.ts`、`closed-stacks-g5a3a.test.ts`、`closed-stacks-g5a3a-edge.test.ts`（真实 `createApp`/`registerRoutes`/`FileStore`/HTTP）：t7 旧版自然问法自动一判推进 t8 与显式通过；t6→t7 自动→t8 自动→t9 链、逐字交付、`/story` 与判定 wire 不泄答案；重启同 ID 零增量/零新判定、改文 409、显式 t8 重放/冲突；缺在场/地点前置 409、私语/广播/错对象零自动判、旁听旧话不入判定、许可段不进旁听 prompt；输入/输出审核阻断、改写拒绝、坏包 pending/同 ID 409/新 ID 继续、t8 最终 append 失败重试零新判定/零新模型、alias 入口、并发只判一次/推进一次、无快照 pending 重启。同步更新 `closed-stacks-step-judge.test.ts`、`closed-stacks.test.ts`、`closed-stacks-177-personas.test.ts`、`closed-stacks-g5a2.fixture.ts`。
 - 真实网关探针（本地 opt-in，临时脚本用后删除）：同一新房真实 createApp/registerRoutes/FileStore + 真实 HTTP，t1–t6 明确用受控 judge 作显式前置；t7/t8 使用真实业务 LLM 与 Jev，覆盖自然问法（各只问一个方向）、t7/t8 错前提与错对象、受控一次非逐字失败后重问、t4 缺证据 409 零判定、逐字许可只给目标/旁听无许可段。首次探针真实 Jev 对 t7“偷书”错前提误放行，失败保留于 `G5a-3a-real-probe-attempt1-failed-redacted.json`；随后补强 t7/t8 判定题面错前提规则并重跑：66 项断言全过，真实 Jev 5 次、真实模型 3 次、受控失败模型 1 次、受控前置 judge 6 次，0 错误、无重试；成功次脱敏时窗 2026-12-15 14:12:53–14:13:05 +08:00；审核环境未配置独立审核器仍为 Noop。
