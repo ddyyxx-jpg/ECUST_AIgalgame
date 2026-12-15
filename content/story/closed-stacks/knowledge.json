@@ -478,16 +478,31 @@
         "stance": "shareable"
       },
       {
+        "id": "zhou_public_backdoor_record",
+        "text": "保卫处记录显示：18:20 有人到过图书馆后门。",
+        "source": "record",
+        "stance": "shareable",
+        "activeWhen": {
+          "stepAtLeast": "t9"
+        }
+      },
+      {
         "id": "zhou_share_backdoor",
         "text": "18:20 你去过图书馆后门找周文英谈名册。",
         "source": "self",
-        "stance": "shareable"
+        "stance": "shareable",
+        "activeWhen": {
+          "testimonyDelivered": "ts_zhou_timeline"
+        }
       },
       {
         "id": "zhou_witness_alibi",
         "text": "你 17:55 在登记簿上签了字，18:15 还在校外饭店，服务员能证明。",
         "source": "witness",
-        "stance": "witnessed"
+        "stance": "witnessed",
+        "activeWhen": {
+          "testimonyDelivered": "ts_zhou_timeline"
+        }
       },
       {
         "id": "zhou_rumor_ceremony",

@@ -38,16 +38,16 @@ export const BAD_T12_PACKS: Array<[string, unknown]> = [
 export type Reply = { kind: "speak"; content: string; target?: string } | { kind: "silent" };
 
 export function installModel(f: Fx, rules: Record<string, Reply>): {
-  prompts: Array<{ actor: string; text: string }>;
+  prompts: Array<{ actor: string; text: string; messages: Array<{ role: string; content: string }> }>;
   rules: Record<string, Reply>;
 } {
-  const prompts: Array<{ actor: string; text: string }> = [];
+  const prompts: Array<{ actor: string; text: string; messages: Array<{ role: string; content: string }> }> = [];
   const sw = (f.deps.settings as unknown as { sw: { chat: (req: unknown) => Promise<unknown> } }).sw;
   sw.chat = async (req: unknown): Promise<unknown> => {
     const messages = (req as { messages?: Array<{ role: string; content: string }> }).messages ?? [];
     const text = messages.map((message) => `${message.role}:\n${message.content}`).join("\n\n");
     const actor = String((req as { actorId?: unknown }).actorId ?? "");
-    prompts.push({ actor, text });
+    prompts.push({ actor, text, messages: messages.map((message) => ({ role: message.role, content: message.content })) });
     const reply = rules[actor] ?? { kind: "silent" as const };
     const speak = reply.kind === "speak" && actor.startsWith("npc_");
     const utterance = speak ? {

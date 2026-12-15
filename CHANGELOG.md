@@ -1,5 +1,12 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-3b R1（未授权系统投影收口）
+
+- 修复陆廷 t9 未公开事实无条件进入系统投影：`zhou_share_backdoor`（后门找周文英谈名册）与 `zhou_witness_alibi`（17:55 签字/18:15 饭店/服务员）保留原文、来源与 stance，增加 `activeWhen: { testimonyDelivered: "ts_zhou_timeline" }`；证词正式交付前不进入 `known`/`witnessed`/`permit.allowed` 与模型系统块，交付后按已交付历史进入追问。新增公开记录 `zhou_public_backdoor_record`（只含“18:20 有人到过图书馆后门”，`stepAtLeast:"t9"`），不绑定目的/找人/谈事；捐赠仪式公开事实仍不等于承认名单。未改真相、证词/题面、t3、回执、契约或开关。
+- 新增 `apps/server/src/closed-stacks-g5a3b-r1.test.ts`：真实 HTTP + 模型端口捕获系统块，断言普通 t8、引导 t9、点 partial、旁听、换目标、历史记忆/旧 seed、自动 A/B partial 后重启补另一点（零重判、零模型、逐字交付、清点、追问与收件隔离）；`closed-stacks-177-personas.test.ts` 增补陆廷未授权五态逐片段断言。定向 `closed-stacks-g5a3b*`、`closed-stacks-177-personas`、`closed-stacks-g5a3b.test.ts` 均通过。
+- 真实网关探针（临时房，前置 t1–t8 显式 verify + 受控 judge 8 次，t9 真实 Jev/业务 LLM）：真实 HTTP 旁听顾青 → 自动 A partial → 重启同房同玩家 → 自动 B complete 逐字交付 → 追问 → 换目标；83 项检查全部通过，真实模型 8 次、真实 Jev 2 次；审核 Noop。attempt1 因探针脚本误期望 3 次 Jev 而失败（非产品失败），保留失败文件；最终结果 `G5a-3b-r1-real-probe-redacted.json`，脱敏时窗 15:35:17–15:35:32 +08:00。
+- 验证：`npm run typecheck` 通过；定向 `closed-stacks-g5a3b*`、`closed-stacks-177-personas`、`closed-stacks-g5a3b.test.ts` 通过；全量双 worker 237 文件 1907 测试通过；`check:contract` 10 项全过；`build:web` 116 modules；`g0-audit-probe --strict` findings=0 notes=5；`git diff --check` 通过。未 push/PR/部署/amend 前笔。
+
 ## 未发布 — 闭架 G5a-3b（t9 两点累积与 typed v3 回执）
 
 - 新增 t9 步骤 profile（陆廷/第一教学楼，前置 `ev_guard_sighting`，产出 `ev_director_timeline`，证词 `ts_zhou_timeline`）：A=1985 年捐赠名单经手责任/具体经手情况，B=当晚行程/在何处/为何到后门；A→B、B→A、同句 AB 均 complete，单点 partial、重复 unchanged、clarify/conflict 保留旧点，合齐清点；A/B 阈值 0.70、X 阈值 0.50；严格解码（完整概率/有限/和在容差内/choice 最大/confidence 不替代，X 平局为合法 clarify），显式与自动共用题面/严格解码/纯转移，一次联合 Jev，不照搬 t3 support 或关键词兜底。
