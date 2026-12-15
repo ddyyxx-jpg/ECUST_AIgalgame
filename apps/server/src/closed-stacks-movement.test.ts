@@ -172,11 +172,11 @@ async function writeUserScene(dataDir: string): Promise<void> {
   }), "utf8");
 }
 
-async function stageLegacySandboxLoc(f: Fx): Promise<void> {
+async function applyOps(f: Fx, ops: Proposal[]): Promise<void> {
   const seq = (await lastSeq(f.deps.store, f.roomId)) + 1;
   const cause: Envelope = {
     v: 1,
-    id: `evt_legacy_${f.roomId}`,
+    id: `evt_legacy_${f.roomId}_${seq}`,
     roomId: f.roomId,
     seq,
     ts: Date.now(),
@@ -184,6 +184,11 @@ async function stageLegacySandboxLoc(f: Fx): Promise<void> {
     type: "room.bootstrap",
     payload: {},
   };
+  const applied = await f.deps.arbiter.apply(f.roomId, ops, cause);
+  expect(applied.rejected).toEqual([]);
+}
+
+async function stageLegacySandboxLoc(f: Fx): Promise<void> {
   const ops: Proposal[] = [
     {
       op: "entity.create",
@@ -201,8 +206,18 @@ async function stageLegacySandboxLoc(f: Fx): Promise<void> {
     { op: "link.create", args: { kind: "located_in", from: "loc_teaching_1", to: LEGACY_ID }, reason: "测试预置旧沙盒通路" },
     { op: "link.create", args: { kind: "located_in", from: LEGACY_ID, to: "loc_teaching_1" }, reason: "测试预置旧沙盒通路" },
   ];
-  const applied = await f.deps.arbiter.apply(f.roomId, ops, cause);
-  expect(applied.rejected).toEqual([]);
+  await applyOps(f, ops);
+}
+
+/** 模拟更新前已越界存档：玩家位于遗留沙盒地点，房间镜头与该点一致。 */
+async function movePlayerTo(f: Fx, locId: string): Promise<void> {
+  await applyOps(f, [
+    { op: "move.to", args: { actorId: f.actorId, locId }, reason: "测试旧档越界移动" },
+    { op: "scene.set", args: { locId, presentIds: [f.actorId] }, reason: "测试旧档越界镜头" },
+  ]);
+  const state = await f.deps.store.snapshot(f.roomId);
+  expect(state.room.scene.locId).toBe(locId);
+  expect(state.links.find((l) => l.kind === "located_in" && l.from === f.actorId)?.to).toBe(locId);
 }
 
 it("闭架房拒绝全部未安装沙盒场景（含规划/在建），不安装不移动；剧本多跳仍可走", async () => {
@@ -278,6 +293,109 @@ it("闭架房拒绝已安装沙盒地点与用户场景，重启后仍拒绝；�
       ok: true,
       scene: { id: USER_SCENE_ID, name: USER_SCENE.name },
     });
+  } finally {
+    await f.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("旧档越界起点可从相邻剧情地点单向脱困，重启后仍可，且不创建沙盒实体", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-closed-escape-"));
+  let f = await boot(dataDir);
+  try {
+    const started = await travel(f, "loc_teaching_1");
+    expect(started.statusCode, started.body).toBe(200);
+    expect(started.json<{ ok: boolean }>().ok, started.body).toBe(true);
+    await stageLegacySandboxLoc(f);
+    await movePlayerTo(f, LEGACY_ID);
+
+    // 越界旧档已在磁盘上；重启后仍应识别并从该遗留起点单向返回剧情地点。
+    const { roomId, actorId } = f;
+    await f.close();
+    f = await boot(dataDir, { roomId, actorId });
+    const parked = await f.deps.store.snapshot(roomId);
+    expect(parked.room.scene.locId).toBe(LEGACY_ID);
+    expect(parked.links.find((l) => l.kind === "located_in" && l.from === actorId)?.to).toBe(LEGACY_ID);
+    const entityIds = Object.keys(parked.entities).sort();
+    const legacyBefore = parked.entities[LEGACY_ID];
+
+    const moved = await travel(f, "loc_library");
+    expect(moved.statusCode, moved.body).toBe(200);
+    const payload = moved.json<{
+      ok: boolean;
+      scene: { id: string; name: string };
+      map: { player: { locId: string }; scenes: Array<{ id: string }> };
+    }>();
+    expect(payload.ok, moved.body).toBe(true);
+    expect(payload.scene.id).toBe("loc_library");
+    expect(payload.scene.name).toBe("图书馆");
+    expect(payload.map.player.locId).toBe("loc_library");
+    expect(payload.map.scenes.map((scene) => scene.id).sort()).toEqual([...STORY_IDS].sort());
+    expect(moved.body).not.toContain(LEGACY_NAME);
+    expect(moved.body).not.toContain(LEGACY_ID);
+
+    const after = await f.deps.store.snapshot(roomId);
+    expect(after.room.scene.locId).toBe("loc_library");
+    expect(after.links.find((l) => l.kind === "located_in" && l.from === actorId)?.to).toBe("loc_library");
+    expect(Object.keys(after.entities).sort()).toEqual(entityIds);
+    expect(after.entities[LEGACY_ID]).toEqual(legacyBefore);
+    const legacyLinksAfter = after.links
+      .filter((l) => l.kind === "located_in" && (l.from === LEGACY_ID || l.to === LEGACY_ID))
+      .map((l) => `${l.from}>${l.to}`)
+      .sort();
+    expect(legacyLinksAfter).toEqual([`loc_teaching_1>${LEGACY_ID}`, `${LEGACY_ID}>loc_teaching_1`]);
+
+    await expectRejectedClosed(f, LEGACY_ID, [LEGACY_ID, LEGACY_NAME]);
+    expectStoryMap((await get(f, `${f.path}/map`)).body, [LEGACY_ID, LEGACY_NAME]);
+  } finally {
+    await f.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("多级旧用户场景无直接相邻剧情地点时安全停住，不瞬移、不改档、不进 Turn", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-closed-anchor-chain-"));
+  const f = await boot(dataDir);
+  try {
+    const parentId = "loc_user_legacy_parent";
+    const childId = "loc_user_legacy_child";
+    const parentName = "旧水房";
+    const childName = "旧水房二层";
+    await applyOps(f, [
+      {
+        op: "entity.create",
+        args: { id: parentId, kind: "loc", name: parentName, attrs: { coord_x: 1, coord_y: 1 }, tags: [], origin: "ai", canon: false },
+        reason: "测试旧用户场景父级",
+      },
+      {
+        op: "entity.create",
+        args: { id: childId, kind: "loc", name: childName, attrs: { coord_x: 2, coord_y: 2 }, tags: [], origin: "ai", canon: false },
+        reason: "测试旧用户场景子级",
+      },
+      { op: "link.create", args: { kind: "located_in", from: "loc_library", to: parentId }, reason: "测试旧多级锚点" },
+      { op: "link.create", args: { kind: "located_in", from: parentId, to: "loc_library" }, reason: "测试旧多级锚点" },
+      { op: "link.create", args: { kind: "located_in", from: parentId, to: childId }, reason: "测试旧多级锚点" },
+      { op: "link.create", args: { kind: "located_in", from: childId, to: parentId }, reason: "测试旧多级锚点" },
+    ]);
+    await applyOps(f, [
+      { op: "move.to", args: { actorId: f.actorId, locId: parentId }, reason: "测试旧档越界移动" },
+      { op: "move.to", args: { actorId: f.actorId, locId: childId }, reason: "测试旧档越界移动" },
+      { op: "scene.set", args: { locId: childId, presentIds: [f.actorId] }, reason: "测试旧档越界镜头" },
+    ]);
+    const before = await f.deps.store.snapshot(f.roomId);
+    const seqBefore = await lastSeq(f.deps.store, f.roomId);
+
+    const res = await travel(f, "loc_library");
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json<{ ok: boolean; code?: string }>();
+    expect(body.ok, res.body).toBe(false);
+    expect(body.code, res.body).toBe("E_NOT_ADJACENT");
+    expect(res.body).not.toContain(parentId);
+    expect(res.body).not.toContain(childId);
+    expect(res.body).not.toContain(parentName);
+    expect(res.body).not.toContain(childName);
+    expect(movementCore(await f.deps.store.snapshot(f.roomId))).toBe(movementCore(before));
+    expect(await lastSeq(f.deps.store, f.roomId)).toBe(seqBefore);
   } finally {
     await f.close();
     await rm(dataDir, { recursive: true, force: true });

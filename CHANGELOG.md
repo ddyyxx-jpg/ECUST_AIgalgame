@@ -1,5 +1,12 @@
 # 更新日志
 
+## 未发布 — #188 返工：旧档越界起点单向脱困与共享路径判定
+
+- 修复旧《闭架》档玩家被留在遗留沙盒地点后被困住：`content/modules/map/path.ts` 新增 `travelPath`，服务端 `/map/travel` 预检与 `map` 模块实际寻路共用。合法剧情起点只在 `story.json` 地点子图内走；遗留越界起点允许一步直接回到相邻合法剧情地点后再沿剧情子图走；无直接相邻剧情地点的旧多用户场景多级锚点链不借道老地点，服务端在 Turn 前返回 `E_NOT_ADJACENT`，不瞬移、不改档、不白扣行动点。目标仍不能是旧地点，不能创建沙盒实体或重新进入。
+- 闭架房移动响应的 `turn.patch` 状态投影隐藏非剧本地点实体及相连边，避免旧档遗留地点名称/描述/id 随响应带回；沙盒房间原有移动/懒安装/地图行为不变。
+- 测试：`closed-stacks-movement.test.ts` 补真实 `createApp`/`FileStore`/HTTP 持久化重启后从遗留起点脱困、不创建沙盒实体、不能重新进入及旧多级用户场景锚点链安全停住的回归；`module.closed-stacks.test.ts` 补模块直接从越界起点单向回剧情地点与多级边界。红跑先复现 `E_PRECONDITION` 与模块无路径，修复后通过。
+- 验证：`typecheck` 通过；`check:contract` 10/10；`build:web` 通过（116 modules）；`g0-audit-probe --strict` `findings=0 notes=5`；定向地图/隔离/移动相关 6 文件 76 测试通过；低并行全量 `npx vitest run --minWorkers=1 --maxWorkers=2` 230 文件 1878 测试全部通过；`git diff --check`（基线 16cad0f → 最终提交）通过；未 push、未改 PR、未改写历史。
+
 ## 未发布 — #188 合并与《闭架》移动权限收口
 
 - 合并 #188 到本地分支并修复实际移动权限：`/map/travel` 与懒安装在 `isClosedStacksRoom` 房间解析到目标后、状态判定/懒安装之前只接受 `story.json` 地点；未安装的沙盒世界地图场景（含规划/在建）、旧存档已安装沙盒地点与用户发布场景均按 `E_SCENE_NOT_FOUND` 拒绝，错误不回显沙盒名称/id；不创建实体/边、不推进回合或剧情。`map` 模块 intent/tool 对非剧本目的地按 `E_REF_NOT_FOUND` 拒绝且不在沙盒地点上中转，`look`/`view` 不回显旧沙盒地点；沙盒房间原有懒安装与移动保持。新增真实 `createApp`/`FileStore`/HTTP 与模块红绿测试，隔离测试补 30s 显式超时，并对七名 NPC 行为 persona 与身份/档案分层补回归断言。

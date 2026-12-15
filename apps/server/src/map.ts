@@ -9,7 +9,7 @@
 import { hasClosedStacks, isClosedStacksRoom, isRetiredStoryRoom } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { DEFAULT_LIMITS } from "../../../packages/engine/src/index.ts";
-import { bfs, buildAdjacencyOf } from "../../../content/modules/map/path.ts";
+import { buildAdjacencyOf, travelPath } from "../../../content/modules/map/path.ts";
 import { LEASE as SIM_LEASE, PHASES, clockIndex, parseLease } from "../../../content/modules/map/lease.ts";
 import type { DefaultArbiter, MemoryIndex } from "../../../packages/engine/src/index.ts";
 import { isErrorCode } from "../../../packages/shared/src/contract/errors.ts";
@@ -283,11 +283,39 @@ export class MapService {
     // （PR #149 审阅 P0-1/P0-2）。tick 的 Envelope 已在上游裁过，这里幂等。
     const withEvents = masked as unknown as { events?: unknown };
     if (Array.isArray(withEvents.events)) {
+      const closed = state ? isClosedStacksRoom(state) : this.closedStacksRooms.get(roomId) === true;
       (withEvents as { events: unknown[] }).events = withEvents.events.map((ev) =>
-        typeof ev === "object" && ev !== null ? projectTurnEventForPlayer(ev as { type: string }) : ev,
+        typeof ev === "object" && ev !== null
+          ? this.projectTurnEventForClosedRoom(projectTurnEventForPlayer(ev as { type: string }), closed)
+          : ev,
       );
     }
     return masked;
+  }
+
+  /**
+   * 闭架房的旧档可能还留着旧沙盒地点实体/边；turn.patch 会带整份玩家视角状态，
+   * 出站前隐藏非剧本地点及其相连的边，避免移动响应把旧地图资料带回前端。
+   */
+  private projectTurnEventForClosedRoom<T extends { type: string }>(ev: T, closed: boolean): T {
+    if (!closed || ev.type !== "turn.patch") return ev;
+    const patch = ev as unknown as { state?: WorldState };
+    if (!patch.state) return ev;
+    const hidden = new Set<string>();
+    const entities: WorldState["entities"] = {};
+    for (const [id, entity] of Object.entries(patch.state.entities)) {
+      if (entity.kind === "loc" && !STORY_LOCS.has(id)) {
+        hidden.add(id);
+        continue;
+      }
+      entities[id] = entity;
+    }
+    const state: WorldState = {
+      ...patch.state,
+      entities,
+      links: patch.state.links.filter((link) => !hidden.has(link.from) && !hidden.has(link.to)),
+    };
+    return { ...(ev as unknown as Record<string, unknown>), state } as unknown as T;
   }
 
   /**
@@ -354,7 +382,8 @@ export class MapService {
     const checked = await this.deps.store.snapshot(roomId);
     const fromLoc = checked.links.find((l) => l.kind === "located_in" && l.from === actor)?.to
       ?? checked.room.scene.locId;
-    const reachable = fromLoc === locId || bfs(buildAdjacencyOf(checked), fromLoc, locId) !== undefined;
+    const reachable = fromLoc === locId
+      || travelPath(buildAdjacencyOf(checked), fromLoc, locId, isClosedStacksRoom(checked)) !== undefined;
     if (!reachable) {
       return this.outbound(fail("E_NOT_ADJACENT", `从当前位置无法到达 ${locId}`), roomId, checked);
     }

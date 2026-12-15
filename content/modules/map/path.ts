@@ -3,6 +3,7 @@
  * 只读 ctx、不产 Proposal；module.ts 负责把路径翻译成 move.to/attr.set/scene.set。
  */
 import type { Entity, ModuleContext } from "../../../packages/shared/src/contract/types.ts";
+import { isClosedStacksLoc } from "../../story/closed-stacks/closed-stacks.ts";
 
 const VERB_PREFIX = /^(?:我)?(?:想要|想|要)?(?:去|到|往|回|进|前往|移动到|走向|走到)/;
 
@@ -70,6 +71,34 @@ export function bfs(adj: Map<string, string[]>, from: string, to: string): strin
     }
   }
   return undefined;
+}
+
+/**
+ * travel 的统一路径判定（server 预检与 map 模块实际寻路共用）：
+ * - 非闭架：全图 BFS，保持沙盒原行为；
+ * - 闭架：目标必须是剧本地点；合法剧情起点全程只在剧情地点子图内走；
+ *   遗留越界起点（旧档里的沙盒地点）允许一步直接回到相邻的合法剧情地点，之后仍在剧情地点内走；
+ *   没有直接相邻剧情地点时不提供路径（安全边界：不瞬移、不改档，也不借道多级旧锚点）。
+ */
+export function travelPath(
+  adj: Map<string, string[]>,
+  from: string,
+  to: string,
+  closedStacks: boolean,
+): string[] | undefined {
+  if (!closedStacks) return bfs(adj, from, to);
+  if (!isClosedStacksLoc(to) || !adj.has(from)) return undefined;
+  const storyAdj = new Map<string, string[]>();
+  for (const [id, next] of adj) {
+    if (!isClosedStacksLoc(id)) continue;
+    storyAdj.set(id, next.filter((nextId) => isClosedStacksLoc(nextId)));
+  }
+  if (isClosedStacksLoc(from)) return bfs(storyAdj, from, to);
+  const exits = (adj.get(from) ?? []).filter((id) => storyAdj.has(id));
+  if (exits.length === 0) return undefined;
+  // 只把"越界起点 → 直接相邻的合法剧情地点"这一步接到剧情子图，其它沙盒地点不进入路径。
+  storyAdj.set(from, exits);
+  return bfs(storyAdj, from, to);
 }
 
 /** 从 "map.travel loc_x" / "去一食堂" 里认出目标 live loc；按最长名字匹配，避免短名截胡 */

@@ -16,7 +16,7 @@ import worldMapJson from "./data/world_map.json" with { type: "json" };
 import { LEASE, PHASES, clockIndex, parseLease, type Lease } from "./lease.ts";
 import { playerIdOf } from "../../lib/players.ts";
 import schedulesJson from "./data/npc-schedules.json" with { type: "json" };
-import { bfs, buildAdjacency, liveLocIds, resolveTarget } from "./path.ts";
+import { bfs, buildAdjacency, liveLocIds, resolveTarget, travelPath } from "./path.ts";
 import { isClosedStacksLoc, isClosedStacksRoom } from "../../story/closed-stacks/closed-stacks.ts";
 import { closedStacks } from "../../story/closed-stacks/closed-stacks-data.ts";
 
@@ -116,18 +116,6 @@ function npcsAt(ctx: ModuleContext, locId: string): string[] {
     .map((e) => e.id);
 }
 
-/** 闭架房只在剧本地点子图内寻路：遗留的沙盒地点既不能到达，也不能作为中转。 */
-function travelAdjacency(ctx: ModuleContext): Map<string, string[]> {
-  const adj = buildAdjacency(ctx);
-  if (!isClosedStacksRoom(ctx.state)) return adj;
-  const out = new Map<string, string[]>();
-  for (const [id, next] of adj) {
-    if (!isClosedStacksLoc(id)) continue;
-    out.set(id, next.filter((to) => isClosedStacksLoc(to)));
-  }
-  return out;
-}
-
 function travelOutcome(ctx: ModuleContext, input: string, forcedLocId?: string): ModuleOutcome {
   const target = forcedLocId === undefined ? resolveTarget(ctx, input) : liveLoc(ctx, forcedLocId);
   if (!target) {
@@ -143,7 +131,7 @@ function travelOutcome(ctx: ModuleContext, input: string, forcedLocId?: string):
   if (here === target.id) {
     return { ok: true, proposals: [], facts: [`你已经在${target.name}了。`] };
   }
-  const path = bfs(travelAdjacency(ctx), here, target.id);
+  const path = travelPath(buildAdjacency(ctx), here, target.id, closed);
   if (!path || path.length < 2) {
     // 不可达：认领这次移动（避免别的模块乱猜），但不产任何非法 op
     const hereName = closed && !isClosedStacksLoc(here) ? "这里" : nameOf(ctx, here);

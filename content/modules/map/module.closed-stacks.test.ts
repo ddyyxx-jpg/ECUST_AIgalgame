@@ -93,6 +93,42 @@ describe("map 模块 · 《闭架》实际移动权限", () => {
     expect(moveLocs(out.proposals)).not.toContain(SHORTCUT_ID);
   });
 
+  it("遗留越界起点可单向回到相邻剧情地点，之后只在剧情地点内走", async () => {
+    const state = closedState();
+    state.room.scene = { locId: SHORTCUT_ID, presentIds: [SELF_ID] };
+    const direct = await mod.tool!("map.travel", { locId: "loc_info_hall" }, ctxOf(state));
+    expect(direct.ok).toBe(true);
+    for (const p of direct.proposals) expect(OP_NAMES).toContain(p.op);
+    expect(moveLocs(direct.proposals)).toEqual(["loc_info_hall"]);
+    expect(JSON.stringify(direct)).not.toContain(SHORTCUT_ID);
+    expect(JSON.stringify(direct)).not.toContain(SHORTCUT_NAME);
+
+    const multi = await mod.tool!("map.travel", { locId: "loc_library" }, ctxOf(state));
+    expect(multi.ok).toBe(true);
+    expect(moveLocs(multi.proposals)).toEqual(["loc_info_hall", "loc_library"]);
+    expect(JSON.stringify(multi)).not.toContain(SHORTCUT_ID);
+    expect(JSON.stringify(multi)).not.toContain(SHORTCUT_NAME);
+  });
+
+  it("多级旧用户场景无直接相邻剧情地点时安全停住，不借道旧地点", async () => {
+    const state = closedState();
+    const parent = "loc_user_legacy_parent";
+    const child = "loc_user_legacy_child";
+    state.entities[parent] = entity(parent, "loc", "旧水房", { coord_x: 1, coord_y: 1 });
+    state.entities[child] = entity(child, "loc", "旧水房二层", { coord_x: 2, coord_y: 2 });
+    state.links.push(
+      located("loc_library", parent), located(parent, "loc_library"),
+      located(parent, child), located(child, parent),
+    );
+    state.room.scene = { locId: child, presentIds: [SELF_ID] };
+    const out = await mod.tool!("map.travel", { locId: "loc_library" }, ctxOf(state));
+    expect(out.ok).toBe(true);
+    expect(out.proposals).toEqual([]);
+    expect(JSON.stringify(out)).not.toContain(parent);
+    expect(JSON.stringify(out)).not.toContain(child);
+    expect(JSON.stringify(out)).not.toContain("旧水房");
+  });
+
   it("视图只列剧本地点，不回显遗留的沙盒地点", async () => {
     const state = closedState();
     const before = JSON.stringify(state);
