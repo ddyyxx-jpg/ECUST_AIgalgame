@@ -6,7 +6,7 @@
 import { useState, type FormEvent } from "react";
 import { login, register } from "./api-auth.ts";
 import type { AuthStatus, AuthUser } from "./api-auth.ts";
-import { authFailMessage } from "./http.ts";
+import { authFailMessage } from "../http.ts";
 
 type Mode = "login" | "register";
 

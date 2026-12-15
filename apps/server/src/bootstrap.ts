@@ -62,7 +62,7 @@ import { AuthService } from "./auth.ts";
 import { TurnLedger } from "./quota.ts";
 import { JobLedger } from "./job-ledger.ts";
 import { BackgroundCycle, type BackgroundTelemetry } from "./background-cycle.ts";
-import { AdminLog } from "./admin-log.ts";
+import { AdminLog } from "./admin/admin-log.ts";
 import { loadSceneDescs, offlineNarrative, resolveSceneDesc, sceneByName } from "./offline-narrator.ts";
 import { LlmSwitch } from "./llm-switch.ts";
 import { LlmSettings, loadPersistedLlmSettings } from "./settings.ts";

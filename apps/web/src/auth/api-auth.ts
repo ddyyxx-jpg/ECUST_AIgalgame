@@ -1,5 +1,5 @@
 /** 简易用户系统的 HTTP 层：登录态只在 HttpOnly Cookie 里，前端不存 token。 */
-import { apiFetch, httpErrorFrom, jsonHeaders, request, unwrap } from "./http.ts";
+import { apiFetch, httpErrorFrom, jsonHeaders, request, unwrap } from "../http.ts";
 
 export interface AuthUser {
   userId: string;

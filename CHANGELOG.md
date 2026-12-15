@@ -514,7 +514,7 @@
 - **简易用户系统**：邀请注册 + 用户名密码 + HttpOnly Cookie 会话；`userId` 由服务端签发；`/api/v1/auth/{register,login,logout,me,status,reset-password,password}` 与 `me.role/state/nickname?`；`authRequired=1` 时除公开端点外一律 401 `E_UNAUTHORIZED`。前端新增 `AuthScreen` / `use-auth` / `api-auth`，移除 localStorage 身份。
 - **房间授权 gate（#33）**：state/events/turns/map 系列/gallery/history 等房间端点先过存在性守卫（§10.15，#37）再校验成员资格，写操作绑定 `actorId` 与会话用户；有归属房间非成员 403，旧档在 `authRequired=1` 下默认不开放，admin-token 为运维例外。
 - **额度与行动核对（§5.2.10）**：额度状态机与行动核对、邀请码/角色/状态/重置凭证/会话撤销/总开关；额度账本追加 `fsync` + 坏行跳过计数（`skippedLines`）；管理员结案仅限 `unconfirmed` 且并发结案串行化；`defaultDailyTurns=null` = 不限。
-- **管理端点与审计日志（§5.2.9）**：`apps/server/src/admin-log.ts` 操作日志；`/api/v1/admin/*` 管理员令牌统一 sha256 + `timingSafeEqual`，显式令牌 <16 字符或熵 <96 bit 拒绝启动，带令牌失败按 IP 10 次/60s → 429 `E_RATE_LIMITED` + `Retry-After`；CSRF Origin 覆盖全部 auth 写路由；公开 `/health` 脱敏为 `{ok, contract}`，canonize 运维细节移入鉴权后的 `/admin/stats`。
+- **管理端点与审计日志（§5.2.9）**：`apps/server/src/admin/admin-log.ts` 操作日志；`/api/v1/admin/*` 管理员令牌统一 sha256 + `timingSafeEqual`，显式令牌 <16 字符或熵 <96 bit 拒绝启动，带令牌失败按 IP 10 次/60s → 429 `E_RATE_LIMITED` + `Retry-After`；CSRF Origin 覆盖全部 auth 写路由；公开 `/health` 脱敏为 `{ok, contract}`，canonize 运维细节移入鉴权后的 `/admin/stats`。
 - **部署资产**：`Dockerfile`、`docker-compose.yml`、`.dockerignore`、`.env.example`、`deploy/README.md`、`deploy/nginx-ecust-galgame.conf`（IP 直连 + 自签证书 + 404 catch-all 域名隔离）、`scripts/admin-init.ts`；账号库损坏 fail-fast（#35），旧 `users.json` 自动迁移为 `auth.json` v2（写盘前整体校验）。
 
 ### 修复 / 变更
