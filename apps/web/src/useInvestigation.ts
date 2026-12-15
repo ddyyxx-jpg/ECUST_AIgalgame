@@ -29,11 +29,9 @@ export interface VerifyRun {
 }
 
 /** 结局/检查这类调查写操作的结果；ending 只在服务端真的返回有效结局时存在。 */
-export interface InvestigationWriteRun {
-  ok: boolean;
-  step?: string;
-  ending?: StoryEnding;
-}
+export type InvestigationWriteRun =
+  | { ok: true; step: string; facts: string[]; ending?: StoryEnding }
+  | { ok: false; error?: string };
 
 export function useInvestigation(roomId: string, actorId: string, enabled: boolean) {
   const connection = useRef<AbortController | null>(null);
@@ -108,7 +106,7 @@ export function useInvestigation(roomId: string, actorId: string, enabled: boole
   async function run(action: (signal: AbortSignal, step: string) => Promise<{
     investigation: Investigation; facts: string[]; accepted?: boolean;
     ending?: { id: string; label: string; reply: string };
-  }>): Promise<InvestigationWriteRun> {
+  }>, reportError = true): Promise<InvestigationWriteRun> {
     const signal = connection.current?.signal;
     if (!signal || !view?.current) return { ok: false };
     const op = ops.current.begin();
@@ -126,12 +124,15 @@ export function useInvestigation(roomId: string, actorId: string, enabled: boole
       return {
         ok: true,
         step: result.investigation.step,
+        facts: nextFacts,
         ...(ending ? { ending } : {}),
       };
     } catch (e) {
       if (!signal.aborted && gen === generation.current && ops.current.owns(op)) {
-        setError(e instanceof Error ? e.message : "调查暂时无法提交。");
+        const message = e instanceof Error ? e.message : "调查暂时无法提交。";
+        if (reportError) setError(message);
         await refresh(signal).catch(() => {});
+        return { ok: false, error: message };
       }
       return { ok: false };
     } finally {
@@ -237,8 +238,12 @@ export function useInvestigation(roomId: string, actorId: string, enabled: boole
     return submit(current.request);
   }
 
-  function inspect(propId: string): Promise<boolean> {
-    return run((signal, step) => inspectStory(roomId, step, propId, signal)).then((result) => result.ok);
+  async function inspect(propId: string) {
+    // 在道具旁显示失败原因。换房、过期或另一操作进行中时不展示错误。
+    const result = await run((signal, step) => inspectStory(roomId, step, propId, signal), false);
+    if (result.ok) return { status: "ok" as const, facts: result.facts };
+    if (result.error) return { status: "failed" as const, error: result.error };
+    return { status: "skipped" as const };
   }
 
   function ending(choice: EndingChoice["id"]): Promise<InvestigationWriteRun> {

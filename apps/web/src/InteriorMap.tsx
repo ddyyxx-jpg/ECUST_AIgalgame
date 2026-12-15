@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MapNpc } from "./api.ts";
 import type { InteriorMap } from "./interior.ts";
 import { stepExitDwell } from "./map-autoenter.ts";
+import { placePropFeedback, type PropInspectView } from "./prop-inspect.ts";
 import type { StoryProp } from "./story-api.ts";
 
 const SCALE = 0.85;
@@ -45,6 +46,9 @@ export interface InteriorMapProps {
   onNearbyChange?: (ids: string[]) => void;
   props?: StoryProp[];
   onInspect?: (propId: string) => void;
+  /** 当前这一次道具检查的本地反馈；只由 ChatPanel 的服务端响应驱动 */
+  inspectFeedback?: PropInspectView;
+  onDismissInspect?: () => void;
 }
 
 export default function InteriorMap({
@@ -58,11 +62,19 @@ export default function InteriorMap({
   onNearbyChange,
   props,
   onInspect,
+  inspectFeedback,
+  onDismissInspect,
 }: InteriorMapProps) {
   const { width: W, height: H } = interior;
+  const activeInspect = inspectFeedback && inspectFeedback.phase !== "idle" && inspectFeedback.propId
+    ? props?.find((prop) => prop.id === inspectFeedback.propId) ?? null
+    : null;
   const viewportRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const heroRef = useRef<HTMLDivElement>(null);
+  const feedbackRef = useRef<HTMLDivElement | null>(null);
+  const activeInspectRef = useRef(activeInspect);
+  activeInspectRef.current = activeInspect;
   const posRef = useRef<{ x: number; y: number } | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const camRef = useRef({ x: 0, y: 0 });
@@ -201,6 +213,25 @@ export default function InteriorMap({
             }
           }
         }
+        // 反馈卡在视口层跟随镜头，夹在视口内；场景里卡片不参与世界缩放，窄屏也不会被裁掉。
+        const feedback = feedbackRef.current;
+        const feedbackProp = activeInspectRef.current;
+        if (feedback && feedbackProp) {
+          const width = feedback.offsetWidth;
+          const height = feedback.offsetHeight;
+          if (width > 0 && height > 0) {
+            const placed = placePropFeedback({
+              x: feedbackProp.x * SCALE - cam.x * SCALE,
+              y: feedbackProp.y * SCALE - cam.y * SCALE,
+              width,
+              height,
+              viewportWidth: vp.clientWidth,
+              viewportHeight: vp.clientHeight,
+            });
+            feedback.style.transform = `translate3d(${Math.round(placed.left)}px, ${Math.round(placed.top)}px, 0)`;
+            feedback.style.visibility = "visible";
+          }
+        }
       }
       raf = requestAnimationFrame(tick);
     };
@@ -286,9 +317,12 @@ export default function InteriorMap({
           <button
             key={prop.id}
             type="button"
-            className="btn interior-story-prop"
+            className={`interior-story-prop${inspectFeedback?.phase === "pending" && inspectFeedback.propId === prop.id ? " pending" : ""}`}
             style={{ left: Math.round(prop.x * SCALE), top: Math.round(prop.y * SCALE) }}
             disabled={busy}
+            title={`${prop.name}：${prop.action}`}
+            aria-label={`${prop.name}，${prop.action}`}
+            data-prop-id={prop.id}
             onClick={() => {
               const pos = posRef.current;
               if (!pos || Math.hypot(pos.x - prop.x, pos.y - prop.y) > TALK_DIST) {
@@ -299,7 +333,9 @@ export default function InteriorMap({
               onInspect?.(prop.id);
             }}
           >
-            {propNudge === prop.id ? `走近${prop.name}` : prop.action}
+            <span className="interior-prop-name">{prop.name}</span>
+            <span className="interior-prop-action">{prop.action}</span>
+            {propNudge === prop.id && <span className="interior-prop-nudge">再走近一点</span>}
           </button>
         ))}
 
@@ -371,6 +407,67 @@ export default function InteriorMap({
           />
         </div>
       </div>
+
+      {activeInspect && inspectFeedback && (
+        <div
+          ref={feedbackRef}
+          className={`interior-prop-feedback ${inspectFeedback.phase}`}
+          role={inspectFeedback.phase === "failed" ? "alert" : "status"}
+          aria-live="polite"
+          data-prop-id={activeInspect.id}
+        >
+          {inspectFeedback.phase === "pending" && (
+            <p className="interior-prop-feedback-line">正在查看{activeInspect.name}…</p>
+          )}
+          {inspectFeedback.phase === "found" && (
+            <>
+              <strong>{activeInspect.name}</strong>
+              {inspectFeedback.facts.length > 0
+                ? inspectFeedback.facts.map((fact, index) => <p key={index}>{fact}</p>)
+                : <p>已查看{activeInspect.name}。</p>}
+              {onDismissInspect && (
+                <button
+                  type="button"
+                  className="interior-prop-feedback-close"
+                  onClick={onDismissInspect}
+                  disabled={busy}
+                >
+                  收起
+                </button>
+              )}
+            </>
+          )}
+          {inspectFeedback.phase === "failed" && (
+            <>
+              <strong>{activeInspect.name}：没能查看</strong>
+              <p>{inspectFeedback.error}</p>
+              <div className="interior-prop-feedback-actions">
+                {onInspect && (
+                  <button
+                    type="button"
+                    className="interior-prop-feedback-retry"
+                    onClick={() => onInspect(activeInspect.id)}
+                    disabled={busy}
+                    aria-label={`重试查看${activeInspect.name}`}
+                  >
+                    重试
+                  </button>
+                )}
+                {onDismissInspect && (
+                  <button
+                    type="button"
+                    className="interior-prop-feedback-close"
+                    onClick={onDismissInspect}
+                    disabled={busy}
+                  >
+                    收起
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="campus-controls">
         <span className="campus-key">W</span>
