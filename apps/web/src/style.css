@@ -1251,11 +1251,164 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
 .investigation-journal li {
   margin-bottom: 6px;
 }
+/* issue #180：当前室内可检查道具。名称与动作始终可见，触碰目标不小于 44px；
+   层级低于 NPC(z3) 与出口(z4)，重叠时让 NPC / 出口优先接到点击。 */
 .interior-story-prop {
   position: absolute;
-  translate: -50% -50%;
-  z-index: 3;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 5px 10px;
+  border: 2px solid var(--px-line, #6b4f2a);
+  border-radius: 2px;
+  background: var(--px-panel, #fffaee);
+  color: var(--px-ink, #3d2f1a);
+  box-shadow: 2px 2px 0 var(--px-shadow, #0000002e);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: center;
   white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.interior-story-prop:hover:not(:disabled) {
+  background: #fff2cd;
+  border-color: var(--px-accent, #e8843c);
+}
+.interior-story-prop:active:not(:disabled) {
+  transform: translate(calc(-50% + 2px), calc(-50% + 2px));
+  box-shadow: 0 0 0 var(--px-shadow, #0000002e);
+}
+.interior-story-prop:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.interior-story-prop.pending {
+  cursor: progress;
+}
+.interior-story-prop .interior-prop-name {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+}
+.interior-story-prop .interior-prop-action {
+  display: block;
+  font-size: 10.5px;
+  color: var(--px-ink-soft, #7d6a48);
+}
+.interior-story-prop .interior-prop-nudge {
+  display: block;
+  font-size: 10.5px;
+  color: #9a4a12;
+}
+
+/* 检查反馈在视口层贴着道具显示（位置由 rAF 按镜头换算并夹在视口内）；卡片本身不吃点击，
+   只有按钮可点，避免遮住地图/NPC/出口。层级高于地图 HUD，窄屏时发现不会被遮住。 */
+.interior-prop-feedback {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  z-index: 55;
+  width: max-content;
+  max-width: min(250px, calc(100% - 20px));
+  padding: 8px 10px 9px;
+  border: 2px solid var(--px-line, #6b4f2a);
+  border-radius: 2px;
+  background: var(--px-panel, #fffaee);
+  color: var(--px-ink, #3d2f1a);
+  box-shadow: 3px 3px 0 var(--px-shadow, #0000002e);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  will-change: transform;
+}
+.interior-prop-feedback strong {
+  display: block;
+  font-size: 12px;
+  color: #9a4a12;
+}
+.interior-prop-feedback p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.interior-prop-feedback.pending {
+  color: var(--px-ink-soft, #7d6a48);
+}
+.interior-prop-feedback.failed {
+  border-color: #7a2b34;
+  background: #fff4f2;
+}
+.interior-prop-feedback.failed strong {
+  color: #8d2f3a;
+}
+.interior-prop-feedback-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+}
+.interior-prop-feedback button {
+  pointer-events: auto;
+  min-height: 32px;
+  padding: 3px 10px;
+  border: 2px solid var(--px-line, #6b4f2a);
+  border-radius: 2px;
+  background: #fffdf6;
+  color: var(--px-ink, #3d2f1a);
+  box-shadow: 2px 2px 0 var(--px-shadow, #0000002e);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.interior-prop-feedback button:hover:not(:disabled) {
+  background: #fff2cd;
+  border-color: var(--px-accent, #e8843c);
+}
+.interior-prop-feedback button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.interior-prop-feedback-close {
+  display: block;
+  margin-top: 7px;
+}
+.interior-prop-feedback-actions .interior-prop-feedback-close {
+  margin-top: 0;
+}
+
+/* 手机/窄屏：更宽的触摸目标与更易读的字号（只作用于道具及其反馈）。 */
+@media (pointer: coarse), (max-width: 720px) {
+  .interior-story-prop {
+    min-height: 48px;
+    padding: 6px 12px;
+  }
+  .interior-story-prop .interior-prop-name {
+    font-size: 13px;
+  }
+  .interior-story-prop .interior-prop-action {
+    font-size: 11px;
+  }
+  .interior-prop-feedback {
+    max-width: min(230px, calc(100% - 16px));
+    font-size: 13px;
+  }
+  .interior-prop-feedback button {
+    min-height: 44px;
+    padding: 4px 14px;
+  }
 }
 
 /* C5：显式核对结果就地展示，不新增浮层；五态颜色只做轻提示。 */
@@ -1278,4 +1431,32 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
 }
 .investigation-verify-result.submitting {
   opacity: 0.72;
+}
+
+/* 道具任务需要先走进室内。窄屏左右并排会让对话栏挤掉地图，改为上下滚动。 */
+@media (max-width: 679px) {
+  .world-page.has-scene-props {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .world-page.has-scene-props > .world-shell {
+    flex: 0 0 clamp(380px, 58dvh, 560px);
+    width: 100%;
+  }
+  .world-page.has-scene-props > .dialog-dock {
+    width: 100%;
+    max-width: 100%;
+    min-height: 540px;
+    flex: none;
+  }
+  .world-page.has-scene-props .world-hud-left {
+    top: 4px;
+    left: 4px;
+    pointer-events: none;
+  }
+  .world-page.has-scene-props .mini-map {
+    pointer-events: auto;
+    width: 62px;
+    height: 44px;
+  }
 }
