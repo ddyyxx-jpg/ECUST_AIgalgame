@@ -7,7 +7,8 @@
     "step": "story_step",
     "route": "story_route",
     "receipt": "story_verify_receipt",
-    "points": "story_t3_points"
+    "points": "story_t3_points",
+    "t9Points": "story_t9_points"
   },
   "briefing": {
     "identity": "林晓 · 历史系大二 · 图书馆学生助理",

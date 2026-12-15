@@ -15,7 +15,12 @@ import {
   decodeVerifyReceiptV2, T3_STEP, T3_TARGET_ID, type T3Receipt, type T3VerifyFeedback, type T3VerifyResult,
 } from "./story-verify-receipt-v2.ts";
 import { validateT3ReceiptBatch } from "./story-verify-receipt-v2-batch.ts";
+import {
+  decodeVerifyReceiptV3, type StepReceiptV3, type StepVerifyFeedback, type StepVerifyResult,
+} from "./story-verify-receipt-v3.ts";
+import { inspectStepReceiptV3BatchEvent } from "./story-verify-receipt-v3-batch.ts";
 import { t3PriorBefore } from "./story-t3-prior.ts";
+import { stepJudgeProfile } from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
 
 export type VerifyReceiptLookup =
   | { kind: "none" }
@@ -33,9 +38,15 @@ export type VerifyReceiptDetailedLookup =
     result: T3VerifyResult;
     feedback: T3VerifyFeedback;
   }
+  | {
+    kind: "v3";
+    accepted: boolean;
+    result: StepVerifyResult;
+    feedback: StepVerifyFeedback;
+  }
   | { kind: "conflict"; message: string };
 
-type DecodedReceipt = VerifyReceipt | T3Receipt;
+type DecodedReceipt = VerifyReceipt | T3Receipt | StepReceiptV3;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -78,6 +89,15 @@ function stateReceiptConflict(raw: unknown, expectation: VerifyExpectation, key:
   if (v2.ok) {
     if (v2.receipt.k !== key.digest) return undefined;
     if (v2.receipt.s !== key.scope || v2.receipt.fp !== key.fingerprint || v2.receipt.step !== expectation.step) {
+      return "同一 clientTurnId 的核对请求内容与已提交回执不一致，请刷新后使用新的 clientTurnId。";
+    }
+    return "核对回执事件缺失，不能证明已经提交；请刷新后重试。";
+  }
+  const v3 = decodeVerifyReceiptV3(raw);
+  if (v3.ok) {
+    if (v3.receipt.k !== key.digest) return undefined;
+    if (v3.receipt.s !== key.scope || v3.receipt.fp !== key.fingerprint ||
+        v3.receipt.step !== expectation.step || v3.receipt.target !== expectation.target) {
       return "同一 clientTurnId 的核对请求内容与已提交回执不一致，请刷新后使用新的 clientTurnId。";
     }
     return "核对回执事件缺失，不能证明已经提交；请刷新后重试。";
@@ -260,6 +280,7 @@ function inspectDetailed(
   currentReceipt: unknown,
   expectation: VerifyExpectation,
   allowV2: boolean,
+  allowV3: boolean,
 ): VerifyReceiptDetailedLookup {
   const key = verifyKeyOf(expectation);
   const matches: Array<{ event: Envelope; receipt: DecodedReceipt }> = [];
@@ -269,7 +290,8 @@ function inspectDetailed(
     if (!payload || typeof payload.to !== "string") continue;
     const v1 = decodeVerifyReceipt(payload.to);
     const v2 = v1.ok ? undefined : decodeVerifyReceiptV2(payload.to);
-    const receipt = v1.ok ? v1.receipt : v2?.ok ? v2.receipt : undefined;
+    const v3 = v1.ok || v2?.ok ? undefined : decodeVerifyReceiptV3(payload.to);
+    const receipt = v1.ok ? v1.receipt : v2?.ok ? v2.receipt : v3?.ok ? v3.receipt : undefined;
     if (!receipt) {
       if (payload.to.includes(key.digest)) {
         return { kind: "conflict", message: "核对回执无法校验，不能重放；请刷新后使用新的 clientTurnId。" };
@@ -278,6 +300,9 @@ function inspectDetailed(
     }
     if (receipt.k !== key.digest) continue;
     if (receipt.v === 2 && !allowV2) {
+      return { kind: "conflict", message: "这个核对请求使用新版回执，当前接口不能重放；请升级后再试。" };
+    }
+    if (receipt.v === 3 && !allowV3) {
       return { kind: "conflict", message: "这个核对请求使用新版回执，当前接口不能重放；请升级后再试。" };
     }
     matches.push({ event, receipt });
@@ -299,6 +324,26 @@ function inspectDetailed(
     return { kind: "conflict", message: "核对回执缺失或矛盾，请刷新后重试。" };
   }
   const { event, receipt } = matches[0]!;
+  if (receipt.v === 3) {
+    if (receipt.k !== key.digest || receipt.s !== key.scope || receipt.fp !== key.fingerprint ||
+        receipt.step !== expectation.step || receipt.target !== expectation.target) {
+      return {
+        kind: "conflict",
+        message: "同一 clientTurnId 的核对请求内容与已提交记录不一致，请刷新后使用新的 clientTurnId。",
+      };
+    }
+    const profile = stepJudgeProfile(receipt.step);
+    if (!profile || profile.receiptKind !== "v3") {
+      return { kind: "conflict", message: "v3 回执不属于当前剧本已启用的多点步骤，不能重放。" };
+    }
+    const batch = inspectStepReceiptV3BatchEvent(events, event, receipt, {
+      roomId: expectation.roomId, actorId: expectation.actorId, playerId: expectation.playerId,
+      step: receipt.step, target: receipt.target,
+    }, profile);
+    return batch.ok
+      ? { kind: "v3", accepted: receipt.r === "complete", result: batch.result, feedback: batch.feedback }
+      : { kind: "conflict", message: batch.message };
+  }
   // v2 只走共享的 batch 校验一次；不要在这里再重复扫描 cause/seq/末条。
   if (receipt.v === 2) {
     if (receipt.k !== key.digest || receipt.s !== key.scope || receipt.fp !== key.fingerprint || receipt.step !== expectation.step) {
@@ -383,16 +428,16 @@ export function inspectVerifyReceipt(
   if (expectation.step === T3_STEP && hasV2ReceiptForPlayer(events, expectation.playerId)) {
     return { kind: "conflict", message: "这个 t3 核对请求已使用新版回执，当前接口不能重放或重判；请升级后再试。" };
   }
-  const detailed = inspectDetailed(events, currentReceipt, expectation, false);
-  if (detailed.kind === "v2") {
+  const narrowed = inspectDetailed(events, currentReceipt, expectation, false, false);
+  if (narrowed.kind === "v2" || narrowed.kind === "v3") {
     return { kind: "conflict", message: "这个核对请求使用新版回执，当前接口不能重放；请升级后再试。" };
   }
-  if (detailed.kind === "v1") {
-    return detailed.accepted
+  if (narrowed.kind === "v1") {
+    return narrowed.accepted
       ? { kind: "replay", accepted: true }
-      : { kind: "replay", accepted: false, feedback: detailed.feedback };
+      : { kind: "replay", accepted: false, feedback: narrowed.feedback };
   }
-  return detailed;
+  return narrowed;
 }
 
 /** C3 才切换到的完整接口；C1 测试用它验证 v2 typed 重放。 */
@@ -401,5 +446,5 @@ export function inspectVerifyReceiptDetailed(
   currentReceipt: unknown,
   expectation: VerifyExpectation,
 ): VerifyReceiptDetailedLookup {
-  return inspectDetailed(events, currentReceipt, expectation, true);
+  return inspectDetailed(events, currentReceipt, expectation, true, true);
 }

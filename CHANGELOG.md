@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-3b（t9 两点累积与 typed v3 回执）
+
+- 新增 t9 步骤 profile（陆廷/第一教学楼，前置 `ev_guard_sighting`，产出 `ev_director_timeline`，证词 `ts_zhou_timeline`）：A=1985 年捐赠名单经手责任/具体经手情况，B=当晚行程/在何处/为何到后门；A→B、B→A、同句 AB 均 complete，单点 partial、重复 unchanged、clarify/conflict 保留旧点，合齐清点；A/B 阈值 0.70、X 阈值 0.50；严格解码（完整概率/有限/和在容差内/choice 最大/confidence 不替代，X 平局为合法 clarify），显式与自动共用题面/严格解码/纯转移，一次联合 Jev，不照搬 t3 support 或关键词兜底。
+- 新增独立隐藏 `story_t9_points`（空/A/B/AB，`writableBy:"story.verify"`，`dialogue.speak` 不能写），点键仅由可信 step profile 映射；新增可复用多点 typed v3 回执 `{v:3,k,s,fp,step,target,r,fb,p,a}` 与批次校验（严格绑定 step/target/prior/真实批次/前序/反馈/指纹/证词/记忆；partial 写点、complete 清点并交付证词/证据/双方记忆同批原子；unchanged/clarify/conflict 只写回执）；旧 t9 v1 成败回执与 t3 v2 重放只读兼容，同 ID 不重判；自动 v2 成功记录按步骤校验，t3 与 t9 互不解释；outbound 统一剥离新点键与回执。
+- `tasks.json` t9 标题/detail/clue/reason/failHint 对齐“经手/行程两方向”，旧 schema 字段改非判定中性占位；陆廷未许可 normal/guidance/partial 引导中性化，不给完整时间线/饭店/证人/未问到的答案；证词/真相/reveal/gateReply 未改。Web 只改 partial 中性文案（继续追问未问清方向），不显点/概率/未发生台词。
+- 新增 `closed-stacks-g5a3b.fixture.ts`、`closed-stacks-g5a3b.test.ts`、`closed-stacks-g5a3b-edge.test.ts`、`closed-stacks-g5a3b-failure.test.ts`、`closed-stacks-g5a3b-unit.test.ts`，并更新 step-judge/closed-stacks/g1a/177b 等测试；覆盖显式/自动两方向、重复/重启/并发/append 失败恢复、坏包/拒审/改写/沉默/alias/错人/私语/旁听/缺前置、t3–t9 同档互不干扰、旧回执重放。
+- 真实网关探针（本地 opt-in，临时脚本用后删除）：三间新房均走真实 `createApp`/`registerRoutes`/`FileStore` 与真实 HTTP；t1–t8 用受控 judge 作显式前置（24 次受控判定，不用真实 Jev/模型）；t9 用真实业务 LLM 与 Jev：r1 显式 A partial→错前提(conflict)/切题(unchanged)/关键词堆砌(unchanged)→自动 B complete；r2 自动 B partial（无证词/无严格许可）→显式 A complete；r3 自动同句 AB 一次 complete；均停在 t10，`/state`/SSE/模型提示词无私有键，严格逐字许可/证词只在陆廷完成轮提示词、同场顾青旁听无严格许可段或逐字模式。真实 Jev 8 次、真实模型 6 次（3 陆廷+3 顾青旁听，全部 JSON 可解析、无重试），审核 Noop。attempt1 因探针脚本把旁听模型调用计入“每轮 1 次”期望失败（探针口径问题）并保留失败文件；attempt2 通过 117 项；补充严格许可/旁听标志后 attempt3 通过 118 项；脱敏时窗 15:15:00–15:15:08 / 15:15:08–15:15:14 / 15:15:15–15:15:17 +08:00。
+- 验证：定向 `closed-stacks-g5a3b*`、step-judge、g5a1/2/3a、t3 route、177/177b/g1a 等通过；全量双 worker 236 文件 1904 测试通过；`typecheck`、`check:contract`（10 项）、`build:web`（116 modules）、`g0-audit-probe --strict`（findings=0 notes=5）、`git diff --check` 通过。未 push/PR/部署/amend 前笔。
+- 未改公开契约/开关/默认关闭、13 op/事件/错误码、`CONTRACT_VERSION`、静态提示词模板/PROMPT_VERSION/CONVERSATION_PROMPT_VERSION、t3 冻结行为、t45。
+
 ## 未发布 — 闭架 G5a-3a 补正（t7/t8 可见引导与旧 schema 占位）
 
 - 修正上次 G5a-3a 报告/数据的遗漏：t7/t8 的 `verify.claims` 之前仍保留旧判定文案（t7 含 10 月 20 日、t8 含推车方向并写“遗漏任一”）；现按既有 schema 改为明确非判定用的中性占位，注明生产真源是步骤 profile，legacy 已被 profile 拒绝、不重开；`gateGroups` 同步改为中性占位。旧版红测保持独立（仍用旧问法与旧响应），不依赖这些字段。

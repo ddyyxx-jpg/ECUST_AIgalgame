@@ -21,6 +21,7 @@ import {
 } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { boot, move, only, post, say, type Fx } from "./closed-stacks-g1b.fixture.ts";
 import { isT3CandidateQuestions, t3CompleteAnswers } from "./closed-stacks-t3-test-answers.ts";
+import { T9_COMPLETE } from "./closed-stacks-g5a3b.fixture.ts";
 
 interface LaterTask {
   taskId: string;
@@ -382,6 +383,7 @@ async function advanceTo(f: Fx, startIndex: number, targetIndex: number): Promis
   f.deps.storyJudge = {
     decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => {
       if (isT3CandidateQuestions(questions)) return { answers: t3CompleteAnswers() };
+      if (Object.keys(questions).sort().join(",") === "A,B,X") return { answers: T9_COMPLETE };
       return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } };
     },
   };

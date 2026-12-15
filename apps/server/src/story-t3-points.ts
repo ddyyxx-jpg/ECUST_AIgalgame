@@ -7,6 +7,7 @@
  */
 import type { Proposal } from "../../../packages/shared/src/contract/types.ts";
 import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import { stepJudgeProfile } from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
 
 export const T3_POINTS_ATTR = closedStacks.keys.points;
 
@@ -36,17 +37,31 @@ export function writeT3PointsProposal(playerId: string, points: T3Points, reason
   };
 }
 
-/** G5a：当前只有 t3 持久化单点进度；t1/t2 为单次完成步骤，不需要私有单点属性。 */
+/** G5a：只按可信步骤 profile 的映射返回私有进度键；单次完成步骤没有点键。 */
 export function stepPointsAttrFor(stepId: string): string | undefined {
-  return stepId === "t3" ? T3_POINTS_ATTR : undefined;
+  return stepJudgeProfile(stepId)?.pointsAttr;
 }
 
 export function readStepPoints(stepId: string, raw: unknown): T3PointsRead {
   if (stepId === "t3") return readT3Points(raw);
-  return { ok: true, points: "" };
+  if (!stepPointsAttrFor(stepId)) return { ok: true, points: "" };
+  if (raw === undefined || raw === null || raw === "") return { ok: true, points: "" };
+  if (raw === "A" || raw === "B") return { ok: true, points: raw };
+  return {
+    ok: false,
+    code: "E_PRECONDITION",
+    message: `${stepId} 私有进度值损坏，不能继续核对；请刷新或恢复到匹配的数据版本。`,
+  };
 }
 
 export function writeStepPointsProposal(stepId: string, playerId: string, points: T3Points, reason: string): Proposal {
+  const key = stepPointsAttrFor(stepId);
   if (stepId === "t3") return writeT3PointsProposal(playerId, points, reason);
-  throw new Error(`步骤 ${stepId} 没有可写的单点进度`);
+  if (!key) throw new Error(`步骤 ${stepId} 没有可写的单点进度`);
+  return {
+    op: "attr.set",
+    args: { entityId: playerId, key, value: points },
+    by: "story.verify",
+    reason,
+  };
 }

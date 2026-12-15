@@ -287,6 +287,16 @@
       "desc": "《闭架》t3 本人已取得的单点（空/A/B）；只代表已取得单点，不代表证据已展示、NPC 记忆或当前话题；只由服务端核对批次写入，任何出站投影都会剥离"
     },
     {
+      "key": "story_t9_points",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "t9 私有进度", "hidden": true },
+      "writableBy": "story.verify",
+      "desc": "《闭架》t9 本人已取得的单点（空/A/B）；只代表已取得单点，不代表证据已展示、NPC 记忆或当前话题；与 t3 进度独立，只由服务端核对批次写入，任何出站投影都会剥离"
+    },
+    {
       "key": "story_t3_auto_attempt",
       "type": "string",
       "scope": ["plr"],

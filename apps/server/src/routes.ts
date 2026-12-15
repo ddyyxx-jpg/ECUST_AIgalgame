@@ -54,13 +54,15 @@ import {
   VERIFY_RECEIPT_ATTR, inspectVerifyReceiptDetailed, verifyCauseId, verifyReceiptProposal,
 } from "./story-verify-receipt.ts";
 import { T3_STEP } from "./story-verify-receipt-v2.ts";
-import { buildT3Batch } from "./story-t3-batch.ts";
+import { buildStepBusiness, buildT3Batch } from "./story-t3-batch.ts";
+import { verifyReceiptV3Proposal } from "./story-verify-receipt-v3.ts";
 import { readStepPoints, stepPointsAttrFor } from "./story-t3-points.ts";
 import { stepPriorBefore, stepPriorMatchesState } from "./story-t3-prior.ts";
 import { autoProgressHistoryError } from "./story-t3-auto-progress.ts";
 import { readT3BridgeSourceFrom } from "./story-t3-bridge-source.ts";
 import { readT3BridgeHistoryForC3 } from "./story-t3-bridge-c2b.ts";
 import { T3_REPLAY_FACT, t3ResultFacts } from "./story-t3-feedback.ts";
+import { STEP_REPLAY_FACT, stepResultFacts } from "./story-step-feedback.ts";
 import { createStoryT3AutoAttemptPort, createStoryT3AutoAttemptRecorder } from "./story-t3-auto-attempt.adapter.ts";
 import { normalizeAutoAttemptBody, type AutoAttemptExpectation } from "./story-t3-auto-attempt.identity.ts";
 import { stepJudgeInput } from "./story-step-input.ts";
@@ -1267,6 +1269,18 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
               : t3ResultFacts(replay.result, replay.feedback),
           }, unknownPlaceholders(state, deps.appearance));
         }
+        if (replay.kind === "v3") {
+          return maskNamesDeep({
+            ok: true,
+            accepted: replay.accepted,
+            result: replay.result,
+            replay: true,
+            investigation: closedInvestigation(player, state),
+            facts: replay.result === "complete"
+              ? [STEP_REPLAY_FACT]
+              : stepResultFacts(replay.result),
+          }, unknownPlaceholders(state, deps.appearance));
+        }
         const pre = verifyClosedStacksPreflight(state, player, parsed.data);
         if (!pre.ok) {
           return reply.code(409).send({ ok: false, code: pre.code, message: pre.message });
@@ -1274,7 +1288,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const task = pre.preflight.task;
         const target = pre.preflight.target;
         const profile = stepJudgeProfile(task.id);
-        let outcome: VerifyResult;
+        let outcome: VerifyResult | undefined;
         if (task.id === "t6") {
           // t6 没有目标人物：只做显式推理核对，不走需要 target 的 profile 分支，
           // 不调用 NPC 生成，也不写 NPC 许可/记忆。
@@ -1402,6 +1416,45 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
               facts,
             }, unknownPlaceholders(after, deps.appearance));
           }
+          if (profile.receiptKind === "v3") {
+            const causeId = verifyCauseId(roomId, seq);
+            let business;
+            let receipt;
+            try {
+              business = buildStepBusiness(profile, {
+                player, state, task, target, prior: points.points, transition,
+              });
+              receipt = verifyReceiptV3Proposal(profile, expectation, points.points, transition);
+            } catch {
+              return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这轮核对无法形成可信批次；请刷新后重试。" });
+            }
+            const batch = [...business.proposals, receipt.proposal];
+            const applied = await arbiter.apply(roomId, batch, {
+              v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+              type: "story.verify",
+              payload: { step: profile.stepId, clientTurnId: parsed.data.clientTurnId, target: profile.targetId },
+            }, expectedSeq === undefined ? {} : { expectedSeq });
+            if (!applied.ok) {
+              const code = applied.error?.code ?? "E_PRECONDITION";
+              return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+                ok: false, code, retryable: code !== "E_PRECONDITION",
+                message: "核对结果写入失败，进度未推进；请刷新后重试。",
+              });
+            }
+            for (const event of applied.events) deps.memory.ingest?.(event);
+            const after = await store.snapshot(roomId);
+            const afterPlayer = after.entities[player.id] ?? player;
+            const facts = transition.result === "complete"
+              ? [task.gateReply, task.testimony?.text ?? task.reveal].filter((fact): fact is string => Boolean(fact))
+              : stepResultFacts(transition.result);
+            return maskNamesDeep({
+              ok: true,
+              accepted: transition.result === "complete",
+              result: transition.result,
+              investigation: closedInvestigation(afterPlayer, after),
+              facts,
+            }, unknownPlaceholders(after, deps.appearance));
+          }
           // t1/t2 等 G5a 步骤沿用 v1 回执（旧端可读），题面/解码/转移与自动路径一致。
           const accepted = transition.result === "complete";
           const feedback = accepted ? undefined
@@ -1423,6 +1476,9 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             });
           }
           outcome = await verifyClosedStacks(state, player, parsed.data, { judge: deps.storyJudge }, pre.preflight);
+        }
+        if (!outcome) {
+          return reply.code(500).send({ ok: false, code: "E_MODULE_FAULT", message: "核对结果缺失。" });
         }
         if (!outcome.ok) {
           const status = outcome.code === "E_JEV_TIMEOUT" ? 504 : outcome.code === "E_JEV_UNAVAILABLE" ? 503 : 409;

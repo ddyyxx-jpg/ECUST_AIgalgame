@@ -323,7 +323,7 @@ export function verifyFeedbackText(outcome: VerifyOutcome): string {
   }
   const prefix = outcome.replay ? "上次结果：" : "";
   if (outcome.result === "complete") return `${prefix}核对完成，进度已更新。`;
-  if (outcome.result === "partial") return `${prefix}已记录这次的部分内容，还没有完成；可以继续追问，或继续核对。`;
+  if (outcome.result === "partial") return `${prefix}已记录这次的部分内容，还没有完成；继续追问还没问清的方向。`;
   if (outcome.result === "unchanged") return `${prefix}这次没有形成新的核对进展；可以继续聊天或换个问法。`;
   if (outcome.result === "clarify") return `${prefix}没有核对通过：请说清你要核对的是哪件事、哪个人。`;
   if (outcome.result === "conflict") return `${prefix}这次核对没有对上已知线索；可以继续追问，或换一种说法。`;

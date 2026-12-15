@@ -52,6 +52,21 @@ function fakeJudge(getMode: () => JudgeMode, onCall?: (context: Record<string, u
         if (mode === "format") return { answers: {} };
         return { answers: mode === "reject" ? t3UnchangedAnswers() : t3CompleteAnswers() };
       }
+      if (Object.keys(questions).sort().join(",") === "A,B,X") {
+        if (mode === "format") return { answers: {} };
+        if (mode === "reject") {
+          return { answers: {
+            A: { type: "choice", choice: "miss", probabilities: { hit: 0, miss: 1 } },
+            B: { type: "choice", choice: "miss", probabilities: { hit: 0, miss: 1 } },
+            X: { type: "choice", choice: "none", probabilities: { conflict: 0, none: 1 } },
+          } };
+        }
+        return { answers: {
+          A: { type: "choice", choice: "hit", probabilities: { hit: 1, miss: 0 } },
+          B: { type: "choice", choice: "hit", probabilities: { hit: 1, miss: 0 } },
+          X: { type: "choice", choice: "none", probabilities: { conflict: 0, none: 1 } },
+        } };
+      }
       if (mode === "format") return { answers: {} };
       if (mode === "reject") {
         return { answers: {
@@ -145,6 +160,23 @@ it.each([0, 1, 2, 3])("《闭架》经真实 HTTP/FileStore 完成十五步并�
         expect(call.context.target).toBe("陈默");
         expect(call.context.utterance).toBe(text);
         expect(Object.keys(call.questions).sort()).toEqual(["A", "B", "X", "support"]);
+      } else if (task.id === "t9") {
+        expect(Object.keys(call.context).sort()).toEqual([
+          "cut", "delivered", "earlier", "evidence", "latest", "location", "speaker", "target", "utterance",
+        ]);
+        expect(call.context.speaker).toBe("林晓");
+        expect(call.context.target).toBe("陆廷");
+        expect(call.context.utterance).toBe(text);
+        expect(Object.keys(call.questions).sort()).toEqual(["A", "B", "X"]);
+        const evidence = call.context.evidence as Array<{ id: string }>;
+        for (const entry of evidence) expect(heldBefore.has(entry.id), `${task.id} 提前泄露 ${entry.id}`).toBe(true);
+        for (const yielded of task.yield) expect(evidence.map((entry) => entry.id)).not.toContain(yielded);
+        const q = JSON.stringify(call.questions);
+        expect(q).not.toContain("17:55");
+        expect(q).not.toContain("18:15");
+        expect(q).not.toContain("饭店");
+        expect(q).not.toContain("ts_zhou_timeline");
+        expect(q).not.toContain("我经手的");
       } else if (["t1", "t2", "t4", "t5", "t7", "t8"].includes(task.id)) {
         // G5a：已启用 profile 的步骤与自动对话共用同一上下文/题面；只投影已持有证据与本人已交付事实。
         expect(Object.keys(call.context).sort()).toEqual([

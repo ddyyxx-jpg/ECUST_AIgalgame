@@ -76,8 +76,8 @@ function judgeReturning(value: unknown, calls: { count: number } = { count: 0 })
 }
 
 describe("G5a 步骤判定 profile", () => {
-  it("启用 t1–t5/t7/t8；除 t3 外为单点 verdict/complete，t3 保持冻结 candidate，t6/t9 不走 profile", () => {
-    expect(allStepJudgeProfiles().map((profile) => profile.stepId)).toEqual(["t1", "t2", "t3", "t4", "t5", "t7", "t8"]);
+  it("启用 t1–t5/t7/t8/t9；除 t3/t9 外为单点 verdict/complete，t3 保持冻结 candidate，t6 不走 profile", () => {
+    expect(allStepJudgeProfiles().map((profile) => profile.stepId)).toEqual(["t1", "t2", "t3", "t4", "t5", "t7", "t8", "t9"]);
     const t1 = stepJudgeProfile("t1")!;
     const t2 = stepJudgeProfile("t2")!;
     const t3 = stepJudgeProfile("t3")!;
@@ -85,6 +85,7 @@ describe("G5a 步骤判定 profile", () => {
     const t5 = stepJudgeProfile("t5")!;
     const t7 = stepJudgeProfile("t7")!;
     const t8 = stepJudgeProfile("t8")!;
+    const t9 = stepJudgeProfile("t9")!;
     for (const profile of [t1, t2]) {
       expect(Object.keys(profile.questions).sort()).toEqual(["complete", "verdict"]);
       expect(profile.requiredPoints).toEqual(["A"]);
@@ -117,7 +118,24 @@ describe("G5a 步骤判定 profile", () => {
     expect(t8.targetId).toBe("npc_closed_lu");
     expect(t8.targetLabel).toBe("老孙");
     expect(t8.locationId).toBe("loc_playground");
-    expect(stepJudgeProfile("t9")).toBeUndefined();
+    expect(t9.requiredPoints).toEqual(["A", "B"]);
+    expect(t9.supportsPartial).toBe(true);
+    expect(t9.receiptKind).toBe("v3");
+    expect(t9.pointsAttr).toBe("story_t9_points");
+    expect(t9.targetId).toBe("npc_closed_zhou");
+    expect(t9.targetLabel).toBe("陆廷");
+    expect(t9.locationId).toBe("loc_teaching_1");
+    expect(Object.keys(t9.questions).sort()).toEqual(["A", "B", "X"]);
+    const t9q = JSON.stringify(t9.questions);
+    expect(t9q).toContain("1985 年捐赠名单");
+    expect(t9q).toContain("不要求玩家报出具体时间");
+    expect(t9q).toContain("正常否定式求证");
+    expect(t9q).not.toContain("17:55");
+    expect(t9q).not.toContain("18:15");
+    expect(t9q).not.toContain("饭店");
+    expect(t9q).not.toContain("ts_zhou_timeline");
+    expect(t9q).not.toContain("我经手的");
+    expect(stepJudgeProfile("t6")).toBeUndefined();
     const t1q = JSON.stringify(t1.questions);
     expect(t1q).toContain("不要求玩家预知死者姓名");
     expect(t1q).toContain("你值班吗");
@@ -158,6 +176,34 @@ describe("G5a 步骤判定 profile", () => {
     expect(t8q).not.toContain("穿旧西装");
     expect(t8q).not.toContain("从闭架库方向");
     expect(t8q).not.toContain("离岗抽烟");
+  });
+
+  it("t9 多点：A→B/B→A/同句合齐；重复/未决/冲突保留旧点；坏包 invalid_response", async () => {
+    const t9 = stepJudgeProfile("t9")!;
+    const ans = (A: "hit" | "miss", B: "hit" | "miss", X: "conflict" | "none") => ({
+      A: { type: "choice", choice: A, probabilities: A === "hit" ? { hit: 1, miss: 0 } : { hit: 0, miss: 1 } },
+      B: { type: "choice", choice: B, probabilities: B === "hit" ? { hit: 1, miss: 0 } : { hit: 0, miss: 1 } },
+      X: { type: "choice", choice: X, probabilities: X === "conflict" ? { conflict: 1, none: 0 } : { conflict: 0, none: 1 } },
+    });
+    for (const [prior, value, expected] of [
+      ["", ans("hit", "hit", "none"), { result: "complete", points: "", added: ["A", "B"], hitThisRound: "AB" }],
+      ["A", ans("miss", "hit", "none"), { result: "complete", points: "", added: ["B"], hitThisRound: "B" }],
+      ["B", ans("hit", "miss", "none"), { result: "complete", points: "", added: ["A"], hitThisRound: "A" }],
+      ["A", ans("hit", "miss", "none"), { result: "unchanged", points: "A", added: [], hitThisRound: "" }],
+      ["A", ans("hit", "miss", "conflict"), { result: "conflict", points: "A", added: [], hitThisRound: "" }],
+      ["", ans("hit", "miss", "none"), { result: "partial", points: "A", added: ["A"], hitThisRound: "A" }],
+    ] as const) {
+      const calls = { count: 0 };
+      const decided = await decideStep(t9, judgeReturning(value, calls), BASE_INPUT, prior);
+      expect(decided, prior).toEqual({ ok: true, transition: expected });
+      expect(calls.count).toBe(1);
+    }
+    const undecidedX = ans("hit", "miss", "none");
+    undecidedX.X = { type: "choice", choice: "none", probabilities: { conflict: 0.5, none: 0.5 } } as never;
+    expect(await decideStep(t9, judgeReturning(undecidedX, { count: 0 }), BASE_INPUT, "A"))
+      .toEqual({ ok: true, transition: { result: "clarify", points: "A", added: [], hitThisRound: "" } });
+    const bad = await decideStep(t9, judgeReturning({ A: {}, B: {}, X: {} }, { count: 0 }), BASE_INPUT, "");
+    expect(bad).toEqual({ ok: false, code: "invalid_response" });
   });
 
   it("t1/t2 解码：accept+complete 才 complete；reject 保持原位；incomplete 只澄清；平局与低概率不推进", async () => {

@@ -15,6 +15,7 @@ import {
   type CandidateAnswers,
 } from "./closed-stacks-t3-candidate.ts";
 import { buildV4Context, type V4HistoryLine } from "./closed-stacks-t3-v4.ts";
+import { decodeT9Answers, T9_QUESTIONS, transitionT9 } from "./closed-stacks-t9.ts";
 
 export type StepPoint = "A" | "B";
 export type StepPrior = "" | StepPoint;
@@ -60,6 +61,10 @@ export interface StepJudgeProfile {
   targetLabel: string;
   requiredPoints: readonly StepPoint[];
   supportsPartial: boolean;
+  /** 可信步骤→私有进度属性映射；单点步骤无此属性。 */
+  pointsAttr?: string;
+  /** 显式回执协议版本：t1/t2/t4/t5/t7/t8 为 v1，t3 为 v2，t9 为 v3。 */
+  receiptKind: "v1" | "v2" | "v3";
   questions: Record<string, unknown>;
   progressNotes(prior: StepPrior): string[];
   decide(judge: StepJudgeLike, input: StepJudgeInput, prior: StepPrior): Promise<StepDecision>;
@@ -353,7 +358,7 @@ function stepQuestions(stepId: string): Record<string, unknown> {
   return CANDIDATE_QUESTIONS as unknown as Record<string, unknown>;
 }
 
-function profileFor(stepId: "t1" | "t2" | "t3" | "t4" | "t5" | "t7" | "t8"): StepJudgeProfile {
+function profileFor(stepId: "t1" | "t2" | "t3" | "t4" | "t5" | "t7" | "t8" | "t9"): StepJudgeProfile {
   const task = closedTasks.find((entry) => entry.id === stepId);
   if (!task) throw new Error(`《闭架》缺少判定步骤 ${stepId}`);
   const targetId = targetOf(stepId);
@@ -364,6 +369,7 @@ function profileFor(stepId: "t1" | "t2" | "t3" | "t4" | "t5" | "t7" | "t8"): Ste
     locationId: task.doneAtLoc,
     speakerLabel: "林晓",
     targetLabel,
+    receiptKind: "v1" as const,
     progressNotes: (prior: StepPrior) => (stepId === "t3" ? t3ProgressNotes(prior) : []),
   };
   if (stepId === "t3") {
@@ -371,6 +377,8 @@ function profileFor(stepId: "t1" | "t2" | "t3" | "t4" | "t5" | "t7" | "t8"): Ste
       ...base,
       requiredPoints: ["A", "B"],
       supportsPartial: true,
+      pointsAttr: closedStacks.keys.points,
+      receiptKind: "v2",
       questions: stepQuestions(stepId),
       async decide(judge, input, prior) {
         const decided = await decideCandidate(judge, {
@@ -383,6 +391,48 @@ function profileFor(stepId: "t1" | "t2" | "t3" | "t4" | "t5" | "t7" | "t8"): Ste
         });
         if (!decided.ok) return { ok: false, code: decided.code };
         return { ok: true, transition: transitionCandidate(prior, decided.answers) };
+      },
+    };
+  }
+  if (stepId === "t9") {
+    return {
+      ...base,
+      requiredPoints: ["A", "B"],
+      supportsPartial: true,
+      pointsAttr: closedStacks.keys.t9Points,
+      receiptKind: "v3",
+      questions: T9_QUESTIONS as unknown as Record<string, unknown>,
+      async decide(judge, input, prior) {
+        const v4 = buildV4Context({
+          speakerLabel: input.speakerLabel,
+          targetLabel: input.targetLabel,
+          utterance: input.utterance,
+          targetId: input.targetId,
+          locationId: input.locationId,
+          history: [...input.history],
+        });
+        const context = {
+          ...v4,
+          location: input.locationLabel,
+          evidence: input.evidence.map((entry) => ({ id: entry.id, name: entry.name, text: entry.text })),
+          delivered: input.delivered.map((entry) => ({ ref: entry.ref, text: entry.text })),
+        };
+        let response: { answers: Record<string, unknown> };
+        try {
+          response = await judge.decide(
+            context as unknown as Record<string, unknown>,
+            T9_QUESTIONS as unknown as Record<string, unknown>,
+          );
+        } catch (error) {
+          const kind = typeof (error as { kind?: unknown })?.kind === "string" ? String((error as { kind: string }).kind) : "";
+          return {
+            ok: false,
+            code: kind === "timeout" ? "timeout" : kind === "schema" ? "invalid_response" : "unavailable",
+          };
+        }
+        const decoded = decodeT9Answers(response.answers);
+        if (!decoded.ok) return { ok: false, code: "invalid_response" };
+        return { ok: true, transition: transitionT9(prior, decoded.answers) };
       },
     };
   }
@@ -437,9 +487,10 @@ const PROFILES: Readonly<Record<string, StepJudgeProfile>> = {
   t5: profileFor("t5"),
   t7: profileFor("t7"),
   t8: profileFor("t8"),
+  t9: profileFor("t9"),
 };
 
-/** G5a 已启用 profile 的步骤；t6 无目标显式推理不在此列，t9 待后续分段。 */
+/** G5a 已启用 profile 的步骤；t6 无目标显式推理不在此列。 */
 export function stepJudgeProfile(stepId: string): StepJudgeProfile | undefined {
   return PROFILES[stepId];
 }

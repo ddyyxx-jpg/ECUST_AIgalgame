@@ -13,6 +13,7 @@ import { validateCommitInterval } from "./story-t3-bridge.interval.ts";
 import { validateInterjections, type Interjection } from "./story-t3-bridge.interjections.ts";
 import { classifyPlayer, uniqueRecipients, type PlayerTurn } from "./story-t3-bridge.classify.ts";
 import { decodeVerifyReceiptV2 } from "./story-verify-receipt-v2.ts";
+import { decodeVerifyReceiptV3 } from "./story-verify-receipt-v3.ts";
 import { stepJudgeProfile } from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
 import type {
   T3BridgeBarrier, T3BridgeBarrierCode, T3BridgeDelivery, T3BridgeInput, T3BridgeRound,
@@ -52,6 +53,8 @@ function strings(value: unknown): string[] {
 function receiptResult(raw: unknown): string {
   const v2 = decodeVerifyReceiptV2(raw);
   if (v2.ok) return `v2_${v2.receipt.r}`;
+  const v3 = decodeVerifyReceiptV3(raw);
+  if (v3.ok) return `v3_${v3.receipt.r}`;
   const v1 = decodeVerifyReceipt(raw);
   if (v1.ok) return `v1_${v1.receipt.r}`;
   return "corrupt";
