@@ -4,12 +4,12 @@ import { LEGACY_ACTOR_ID, createSoloRoom, createSlot, deleteSave, deleteSlot, fe
 import type { SaveSlot } from "./api.ts";
 import type { HistoryPage } from "./api.ts";
 import { GameError, HttpError, httpFailMessage, isUnauthorized, onUnauthorized } from "./http.ts";
-import { useAuth } from "./use-auth.ts";
+import { useAuth } from "./auth/use-auth.ts";
 import { useSaves } from "./use-saves.ts";
 import { RequestScope } from "./request-scope.ts";
 import { earlierCursor, historyToLines, missingTurnContent, restoreConversation } from "./history-lines.ts";
 import { makeTurnHandlers } from "./turn-handlers.ts";
-import AuthScreen from "./AuthScreen.tsx";
+import AuthScreen from "./auth/AuthScreen.tsx";
 import type { SaveEntry } from "./api.ts";
 import ChatPanel from "./ChatPanel.tsx";
 import { fullScreenOverlayOpen } from "./candidate-keys.ts";

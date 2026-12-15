@@ -16,7 +16,9 @@ import worldMapJson from "./data/world_map.json" with { type: "json" };
 import { LEASE, PHASES, clockIndex, parseLease, type Lease } from "./lease.ts";
 import { playerIdOf } from "../../lib/players.ts";
 import schedulesJson from "./data/npc-schedules.json" with { type: "json" };
-import { bfs, buildAdjacency, liveLocIds, resolveTarget } from "./path.ts";
+import { bfs, buildAdjacency, liveLocIds, resolveTarget, travelPath } from "./path.ts";
+import { isClosedStacksLoc, isClosedStacksRoom } from "../../story/closed-stacks/closed-stacks.ts";
+import { closedStacks } from "../../story/closed-stacks/closed-stacks-data.ts";
 
 interface SceneLinkSeed {
   kind: "module" | "npc" | "dialogue" | "scene";
@@ -120,14 +122,20 @@ function travelOutcome(ctx: ModuleContext, input: string, forcedLocId?: string):
     const missing = forcedLocId ?? input.trim();
     return { ok: false, proposals: [], error: { code: "E_REF_NOT_FOUND", message: `地图上没有可去的地点 ${missing}` } };
   }
+  const closed = isClosedStacksRoom(ctx.state);
+  if (closed && !isClosedStacksLoc(target.id)) {
+    // 与"不存在"同一拒绝口径；不回显沙盒地点名称或 id。
+    return { ok: false, proposals: [], error: { code: "E_REF_NOT_FOUND", message: "地图上没有可去的地点" } };
+  }
   const here = ctx.state.room.scene.locId;
   if (here === target.id) {
     return { ok: true, proposals: [], facts: [`你已经在${target.name}了。`] };
   }
-  const path = bfs(buildAdjacency(ctx), here, target.id);
+  const path = travelPath(buildAdjacency(ctx), here, target.id, closed);
   if (!path || path.length < 2) {
     // 不可达：认领这次移动（避免别的模块乱猜），但不产任何非法 op
-    return { ok: true, proposals: [], facts: [`从${nameOf(ctx, here)}到${target.name}没有可走的路。`] };
+    const hereName = closed && !isClosedStacksLoc(here) ? "这里" : nameOf(ctx, here);
+    return { ok: true, proposals: [], facts: [`从${hereName}到${target.name}没有可走的路。`] };
   }
 
   const proposals: Proposal[] = path.slice(1).map((hop) => ({
@@ -153,11 +161,16 @@ function travelOutcome(ctx: ModuleContext, input: string, forcedLocId?: string):
 function lookOutcome(ctx: ModuleContext): ModuleOutcome {
   const here = ctx.state.room.scene.locId;
   const seed = sceneSeedOf(here);
+  const closed = isClosedStacksRoom(ctx.state);
+  // 《闭架》用剧本自己的地点名/场景文案，且不展示沙盒地图的旧人物链接与场景对话。
+  const storyLoc = closed ? closedStacks.setting.locs.find((loc) => loc.id === here) : undefined;
   const coord = coordOf(ctx, here);
   const present = ctx.query.present().map((id) => nameOf(ctx, id));
-  const links = seed?.links ?? [];
+  const links = closed ? [] : seed?.links ?? [];
+  const desc = closed ? closedStacks.setting.sceneNotes[here] ?? "" : seed?.desc ?? "";
+  const placeName = closed ? storyLoc?.name ?? "这里" : nameOf(ctx, here);
   const facts = [
-    `【${nameOf(ctx, here)}】(${coord.x},${coord.y})${seed?.desc ? ` ${seed.desc}` : ""}`,
+    `【${placeName}】(${coord.x},${coord.y})${desc ? ` ${desc}` : ""}`,
     present.length > 0 ? `在这里：${present.join("、")}` : "这里没有别人。",
     links.length > 0 ? `可做：${links.map((l) => `${l.label ?? l.id}(${l.kind})`).join("、")}` : "可做：暂时没有。",
   ];
@@ -166,11 +179,17 @@ function lookOutcome(ctx: ModuleContext): ModuleOutcome {
 
 /** 全量只读视图：场景列表 + NPC 位置（前端真实数据仍以服务端 /map 为准） */
 function mapView(ctx: ModuleContext): ViewPatch {
-  const seeded = new Set(WORLD.scenes.map((s) => s.id));
+  const closed = isClosedStacksRoom(ctx.state);
+  const storyNames = new Map(closed ? closedStacks.setting.locs.map((loc) => [loc.id, loc.name]) : []);
+  // 剧情房只列剧本地点；沙盒地图的场景名/旧人物不进入本房视图。
+  const seedScenes = WORLD.scenes
+    .filter((s) => !closed || storyNames.has(s.id))
+    .map((s) => ({ id: s.id, name: closed ? storyNames.get(s.id)! : s.name, coord: { x: s.x, y: s.y } }));
+  const seeded = new Set(seedScenes.map((s) => s.id));
   const scenes: { id: string; name: string; coord: { x: number; y: number } }[] = [
-    ...WORLD.scenes.map((s) => ({ id: s.id, name: s.name, coord: { x: s.x, y: s.y } })),
+    ...seedScenes,
     ...liveLocIds(ctx)
-      .filter((id) => !seeded.has(id))
+      .filter((id) => !seeded.has(id) && (!closed || storyNames.has(id)))
       .map((id) => ({ id, name: nameOf(ctx, id), coord: coordOf(ctx, id) })),
   ];
   const npcItems = liveNpcs(ctx).map((e) => ({

@@ -8,9 +8,12 @@ import {
   decodeVerifyReceipt, VERIFY_RECEIPT_ATTR, verifyCausePriorSeq, verifyFingerprintOf, verifyScopeOf,
 } from "./story-verify-receipt.ts";
 import { decodeVerifyReceiptV2, T3_STEP, T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
+import { decodeVerifyReceiptV3 } from "./story-verify-receipt-v3.ts";
+import { inspectStepReceiptV3BatchEvent } from "./story-verify-receipt-v3-batch.ts";
 import { inspectT3BatchEvent } from "./story-verify-receipt.lookup.ts";
 import { readT3BridgeHistory } from "./story-t3-bridge.ts";
 import type { T3BridgeInput, T3BridgeResult } from "./story-t3-bridge.types.ts";
+import { stepJudgeProfile } from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -77,8 +80,9 @@ function duplicateReceiptKey(input: T3BridgeInput, latest: Envelope, receiptKey:
     if (payload?.entityId !== input.playerId || payload.key !== VERIFY_RECEIPT_ATTR ||
       typeof payload.to !== "string") continue;
     const v2 = decodeVerifyReceiptV2(payload.to);
-    const v1 = v2.ok ? undefined : decodeVerifyReceipt(payload.to);
-    const key = v2.ok ? v2.receipt.k : v1?.ok ? v1.receipt.k : undefined;
+    const v3 = v2.ok ? undefined : decodeVerifyReceiptV3(payload.to);
+    const v1 = v2.ok || v3?.ok ? undefined : decodeVerifyReceipt(payload.to);
+    const key = v2.ok ? v2.receipt.k : v3?.ok ? v3.receipt.k : v1?.ok ? v1.receipt.k : undefined;
     if (key === receiptKey) return true;
   }
   return false;
@@ -95,16 +99,43 @@ export function readT3BridgeHistoryForC3(input: T3BridgeInput): T3BridgeResult {
   const payload = record(latest.payload);
   if (!payload || payload.entityId !== input.playerId || payload.key !== VERIFY_RECEIPT_ATTR ||
     typeof payload.to !== "string") return baseline;
-  const decoded = decodeVerifyReceiptV2(payload.to);
-  if (!decoded.ok) return baseline;
-  const receipt = decoded.receipt;
-  if (receipt.r !== "partial" || receipt.step !== T3_STEP) return baseline;
-  if (duplicateReceiptKey(input, latest, receipt.k)) return baseline;
-
-  const batch = inspectT3BatchEvent(input.events, latest, receipt, {
-    roomId: input.roomId, actorId: input.playerId, playerId: input.playerId, step: T3_STEP, target: T3_TARGET_ID,
-  });
-  if (!batch.ok) return baseline;
+  const decodedV2 = decodeVerifyReceiptV2(payload.to);
+  const decodedV3 = decodedV2.ok ? undefined : decodeVerifyReceiptV3(payload.to);
+  let step: string;
+  let target: string;
+  let scope: string;
+  let fingerprint: string;
+  if (decodedV2.ok) {
+    const receipt = decodedV2.receipt;
+    if (receipt.r !== "partial" || receipt.step !== T3_STEP) return baseline;
+    if (duplicateReceiptKey(input, latest, receipt.k)) return baseline;
+    const batch = inspectT3BatchEvent(input.events, latest, receipt, {
+      roomId: input.roomId, actorId: input.playerId, playerId: input.playerId, step: T3_STEP, target: T3_TARGET_ID,
+    });
+    if (!batch.ok) return baseline;
+    step = T3_STEP;
+    target = T3_TARGET_ID;
+    scope = receipt.s;
+    fingerprint = receipt.fp;
+  } else if (decodedV3?.ok) {
+    const receipt = decodedV3.receipt;
+    if (receipt.r !== "partial") return baseline;
+    const profile = stepJudgeProfile(receipt.step);
+    if (!profile || profile.receiptKind !== "v3" ||
+        profile.targetId !== receipt.target || input.targetId !== receipt.target) return baseline;
+    if (duplicateReceiptKey(input, latest, receipt.k)) return baseline;
+    const batch = inspectStepReceiptV3BatchEvent(input.events, latest, receipt, {
+      roomId: input.roomId, actorId: input.playerId, playerId: input.playerId,
+      step: receipt.step, target: receipt.target,
+    }, profile);
+    if (!batch.ok) return baseline;
+    step = receipt.step;
+    target = receipt.target;
+    scope = receipt.s;
+    fingerprint = receipt.fp;
+  } else {
+    return baseline;
+  }
 
   const priorSeq = verifyCausePriorSeq(latest.causedBy, input.roomId);
   if (priorSeq === undefined) return baseline;
@@ -132,8 +163,8 @@ export function readT3BridgeHistoryForC3(input: T3BridgeInput): T3BridgeResult {
 
   const content = {
     roomId: input.roomId, actorId: input.playerId, entry: "verify" as const,
-    step: T3_STEP, target: T3_TARGET_ID, text,
+    step, target, text,
   };
-  if (receipt.s !== verifyScopeOf(content) || receipt.fp !== verifyFingerprintOf(content)) return baseline;
+  if (scope !== verifyScopeOf(content) || fingerprint !== verifyFingerprintOf(content)) return baseline;
   return reused;
 }

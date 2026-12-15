@@ -132,3 +132,20 @@
 - 严格模式替换与本轮唯一逐字交付冲突的通用创作/输出指令：给出由可信证词 `JSON.stringify` 得到的完整唯一 speak JSON 示例，只含 `kind`、`utterance.content`；要求无前后话、表情动作、引号、解释，省略 `action/target/mode/mental` 等字段，沿用程序默认 addressed 回给玩家；玩家原话仍只在最后一条 user，历史只作数据，许可不可被复用到旁听/非许可模式/旧轮。
 - 内部 `NpcStoryView.permit.exact` 由闭架内容投影 `permit.testimony.text` 写入；引擎不认剧本键或人名，派生失败或候选不满足唯一原文时 fail closed 回自然许可规则（仍需通过原有逐字交付检查）。
 - `CONVERSATION_PROMPT_VERSION` `2026-12-13.13` → `2026-12-14.1`；公开接口、op、事件、错误码、Jev/审核/SSE/预算不变。
+
+## 2026-12-15.2（整合合并：分阶段 nextTopics 与闭架 lorebook 隔离同处一版）
+
+- 两条并行分支此前都把 `CONVERSATION_PROMPT_VERSION` 从 `2026-12-14.1` 升到 `2026-12-15.1`，但各自只包含一批变化：`2026-12-15.1`（#176/#178/#179 分阶段资料与可选 nextTopics）与 `2026-12-15.1`（#184 闭架房不注入共享 `content/lorebook.json`）。合并后的 v2 会话提示词同时包含两批变化，为区分同一版本号下的不同前缀，`CONVERSATION_PROMPT_VERSION` `2026-12-15.1` → `2026-12-15.2`。
+- v1 `/turns` 只受 #184 lorebook 隔离影响，`PROMPT_VERSION` 保持 `2026-12-15.1`（`2026-11-22.1` → `2026-12-15.1`）。静态模板文本、公开契约（13 op/事件/错误码）不变。
+
+## 2026-12-15.1（两条并行变更：#176/#178/#179 分阶段 nextTopics 与 #184 闭架隔离）
+
+### 分阶段资料与 nextTopics（#176/#178/#179）
+
+整合 #176、#178、#179 的六名 NPC 分阶段资料。林静、老许、顾青再次成为调查目标时，按当前任务的证词 ID 读取角色资料中的可选 nextTopics。已交付的旧证词留在权威段，新主题仅提供追问方向。正式许可仍需当前角色、任务与证词匹配且通过投递校验。未配置新主题时沿用原有行为。仅改变提示内容，公开接口、存档与判定规则不变。
+
+### 闭架隔离共享 lorebook（#184）
+
+- `apps/server/src/bootstrap.ts` 的 `worldInfoFor` 对 `isClosedStacksRoom` 返回空对象：通用 `content/lorebook.json` 的作者注/世界设定不再注入《闭架》的 v1 `/turns` 与 v2 `/conversation` 提示词；《闭架》角色知识继续走独立 `story` 视图。沙盒房间的 lorebook 注入不变。
+- 同一《闭架》存档/同一轮的 NPC 与 v1 提示词不再带旧校园 World Info（如“图文信息中心 22:00 闭馆”“宿舍 23:30 关门”）；静态模板文本未改，公开契约（13 op/事件/错误码）不变。
+- 按规则：`CONVERSATION_PROMPT_VERSION` `2026-12-14.1` → `2026-12-15.1`；`PROMPT_VERSION` `2026-11-22.1` → `2026-12-15.1`。

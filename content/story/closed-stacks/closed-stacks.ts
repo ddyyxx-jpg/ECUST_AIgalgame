@@ -36,6 +36,12 @@ export function isClosedStacksRoom(state: Readonly<WorldState>): boolean {
   return !!member && hasClosedStacks(state.entities[member.actorId]);
 }
 
+/** 剧本地点真源：移动/视图只能使用 story.json 声明的地点。 */
+const storyLocIds = new Set(closedStacks.setting.locs.map((loc) => loc.id));
+export function isClosedStacksLoc(locId: string): boolean {
+  return storyLocIds.has(locId);
+}
+
 export function closedStacksPlayer(state: Readonly<WorldState>): Entity | undefined {
   const member = state.room.members.find(({ role }) => role === "player");
   const player = member ? state.entities[member.actorId] : undefined;

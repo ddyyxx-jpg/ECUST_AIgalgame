@@ -13,7 +13,7 @@ import { closedEvidence, closedStacks, closedTasks } from "../../../content/stor
 import { mergeIds } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { fitMemoryContent } from "../../../packages/engine/src/v2/conversation.helpers.ts";
 import {
-  stepJudgeProfile, type StepJudgeProfile, type StepPoint,
+  allStepJudgeProfiles, stepJudgeProfile, type StepJudgeProfile, type StepPoint,
 } from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
 import {
   AUTO_ATTEMPT_ATTR, AUTO_ATTEMPT_MAX, autoAttemptKeyOf, decodeAutoAttemptRecord,
@@ -153,7 +153,8 @@ type ProgressValidation =
   | { ok: false; message: string };
 
 const ATTR_BUSINESS_KEYS = new Set([
-  closedStacks.keys.step, closedStacks.keys.points, "story_evidence", "story_known_evidence", "story_testimony",
+  closedStacks.keys.step, "story_evidence", "story_known_evidence", "story_testimony",
+  ...allStepJudgeProfiles().map((profile) => profile.pointsAttr).filter((key): key is string => Boolean(key)),
 ]);
 const STORY_TAGS = ["story", "closed_stacks", "核对"] as const;
 
@@ -414,6 +415,9 @@ export function validateAutoProgressBatch(
     }
     if (prior.state.points !== "") return { ok: false, message: "partial 前序进度不是空" };
     const point = sortedAdded[0]!;
+    if (!profile.requiredPoints.includes(point)) {
+      return { ok: false, message: "partial 新增点不在当前步骤要求内" };
+    }
     const error = checkAttr(attrs, pointsAttr, playerId, prior.state.pointsFrom, point, true);
     if (error) return { ok: false, message: error };
     for (const key of ["story_step", "story_evidence", "story_known_evidence", "story_testimony"]) {

@@ -11,7 +11,7 @@ import { isRetiredStoryRoom } from "../../../content/story/closed-stacks/closed-
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { WorldState } from "../../../packages/shared/src/contract/types.ts";
 import type { AppDeps } from "./routes.ts";
-import { tokenEquals, type TokenVerdict } from "./admin-token.ts";
+import { tokenEquals, type TokenVerdict } from "./admin/admin-token.ts";
 import { storeFaultMessage } from "./store-fault.ts";
 
 export type UserIdOf = (req: FastifyRequest, deps: AppDeps, body?: { userId?: string }) => string | undefined;

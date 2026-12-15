@@ -7,8 +7,9 @@
  * - 草案：委托 DraftEngine（状态机 + AI 生成 + published.json 落盘）。
  */
 import { hasClosedStacks, isClosedStacksRoom, isRetiredStoryRoom } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { DEFAULT_LIMITS } from "../../../packages/engine/src/index.ts";
-import { bfs, buildAdjacencyOf } from "../../../content/modules/map/path.ts";
+import { buildAdjacencyOf, travelPath } from "../../../content/modules/map/path.ts";
 import { LEASE as SIM_LEASE, PHASES, clockIndex, parseLease } from "../../../content/modules/map/lease.ts";
 import type { DefaultArbiter, MemoryIndex } from "../../../packages/engine/src/index.ts";
 import { isErrorCode } from "../../../packages/shared/src/contract/errors.ts";
@@ -44,6 +45,15 @@ import type { DraftListResult, DraftResult, PublishResult } from "./map.drafts.t
 import { displayNameOf, knowsNameOf, maskNamesDeep, maskTurnEvents, unknownPlaceholders } from "./view-names.ts";
 import { projectEventsForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
 import type { SimPolicy } from "./sim.policy.ts";
+
+/**
+ * 《闭架》地图隔离：地图只展示剧本自己的地点，名称/场景文案取 story.json；
+ * 沙盒 world_map 的旧人物链接、旧剧情与场景描述不进入剧情房。
+ */
+const STORY_LOCS = new Map(closedStacks.setting.locs.map((loc) => [loc.id, {
+  name: loc.name,
+  desc: closedStacks.setting.sceneNotes[loc.id] ?? "",
+}]));
 
 // ---------------------------------------------------------------- 对外视图（docs/06 §4）
 export interface MapViewLink {
@@ -206,6 +216,11 @@ export class MapService {
    * 不缓存整份 WorldState，避免长期占用内存。只保存最近一次算出的表。
    */
   private readonly failPlaceholders = new Map<string, Map<string, string>>();
+  /**
+   * 房间是否是《闭架》：房间建立后不变，缓存它只为让早期失败（缺场景/规划点）继续走
+   * failPlaceholders 的零快照路径，避免每次 travel 都回放事件日志。
+   */
+  private readonly closedStacksRooms = new Map<string, boolean>();
 
   constructor(deps: MapServiceDeps) {
     this.deps = deps;
@@ -268,11 +283,39 @@ export class MapService {
     // （PR #149 审阅 P0-1/P0-2）。tick 的 Envelope 已在上游裁过，这里幂等。
     const withEvents = masked as unknown as { events?: unknown };
     if (Array.isArray(withEvents.events)) {
+      const closed = state ? isClosedStacksRoom(state) : this.closedStacksRooms.get(roomId) === true;
       (withEvents as { events: unknown[] }).events = withEvents.events.map((ev) =>
-        typeof ev === "object" && ev !== null ? projectTurnEventForPlayer(ev as { type: string }) : ev,
+        typeof ev === "object" && ev !== null
+          ? this.projectTurnEventForClosedRoom(projectTurnEventForPlayer(ev as { type: string }), closed)
+          : ev,
       );
     }
     return masked;
+  }
+
+  /**
+   * 闭架房的旧档可能还留着旧沙盒地点实体/边；turn.patch 会带整份玩家视角状态，
+   * 出站前隐藏非剧本地点及其相连的边，避免移动响应把旧地图资料带回前端。
+   */
+  private projectTurnEventForClosedRoom<T extends { type: string }>(ev: T, closed: boolean): T {
+    if (!closed || ev.type !== "turn.patch") return ev;
+    const patch = ev as unknown as { state?: WorldState };
+    if (!patch.state) return ev;
+    const hidden = new Set<string>();
+    const entities: WorldState["entities"] = {};
+    for (const [id, entity] of Object.entries(patch.state.entities)) {
+      if (entity.kind === "loc" && !STORY_LOCS.has(id)) {
+        hidden.add(id);
+        continue;
+      }
+      entities[id] = entity;
+    }
+    const state: WorldState = {
+      ...patch.state,
+      entities,
+      links: patch.state.links.filter((link) => !hidden.has(link.from) && !hidden.has(link.to)),
+    };
+    return { ...(ev as unknown as Record<string, unknown>), state } as unknown as T;
   }
 
   /**
@@ -288,10 +331,11 @@ export class MapService {
    * 被多遮一次（可接受）。边界：缓存填充后才发布、且场景名里带新 NPC 真名的静态数据不在旧表里，
    * 该极端情形需靠场景发布时清空缓存（当前发布低频，未做）。
    */
-  private async maskEarlyFailure(result: MapFail, roomId: string): Promise<MapFail> {
+  private async maskEarlyFailure(result: MapFail, roomId: string, knownState?: WorldState): Promise<MapFail> {
     let placeholders = this.failPlaceholders.get(roomId);
     if (!placeholders) {
-      const state = await this.deps.store.snapshot(roomId);
+      const state = knownState ?? await this.deps.store.snapshot(roomId);
+      this.closedStacksRooms.set(roomId, isClosedStacksRoom(state));
       placeholders = unknownPlaceholders(state, this.deps.appearance);
       this.failPlaceholders.set(roomId, placeholders);
     }
@@ -303,13 +347,24 @@ export class MapService {
     const { refs } = await this.content.sceneRefs();
     const target = refs.get(locId);
     if (!target) return this.maskEarlyFailure(fail("E_SCENE_NOT_FOUND", `场景 ${locId} 不存在`), roomId);
+    // 《闭架》只允许剧本地点：必须在状态判定/错误文案与懒安装之前收口，不能只过滤展示。
+    let state: WorldState | undefined;
+    const knownClosed = this.closedStacksRooms.get(roomId);
+    if (knownClosed === undefined || knownClosed) {
+      state = await this.deps.store.snapshot(roomId);
+      const closed = knownClosed ?? isClosedStacksRoom(state);
+      if (knownClosed === undefined) this.closedStacksRooms.set(roomId, closed);
+      if (closed && !STORY_LOCS.has(locId)) {
+        return this.maskEarlyFailure(fail("E_SCENE_NOT_FOUND", "场景不存在"), roomId, state);
+      }
+    }
     // 规划/在建点只用于地图展示：不能进入，也不触发懒安装
     if (target.scene.status !== "built") {
       const label = target.scene.status === "planned" ? "规划中，尚未建成" : "在建，暂不可进入";
-      return this.maskEarlyFailure(fail("E_FORBIDDEN", `${target.scene.name}${label}`), roomId);
+      return this.maskEarlyFailure(fail("E_FORBIDDEN", `${target.scene.name}${label}`), roomId, state);
     }
 
-    const state = await this.deps.store.snapshot(roomId);
+    state ??= await this.deps.store.snapshot(roomId);
     const actor = actorId ?? playerActorId(state);
     if (target.origin === "user") {
       // 已发布场景每次进入都做一次幂等安装：实体可能已 live 但缺边（上次半途失败），要能补齐
@@ -327,7 +382,8 @@ export class MapService {
     const checked = await this.deps.store.snapshot(roomId);
     const fromLoc = checked.links.find((l) => l.kind === "located_in" && l.from === actor)?.to
       ?? checked.room.scene.locId;
-    const reachable = fromLoc === locId || bfs(buildAdjacencyOf(checked), fromLoc, locId) !== undefined;
+    const reachable = fromLoc === locId
+      || travelPath(buildAdjacencyOf(checked), fromLoc, locId, isClosedStacksRoom(checked)) !== undefined;
     if (!reachable) {
       return this.outbound(fail("E_NOT_ADJACENT", `从当前位置无法到达 ${locId}`), roomId, checked);
     }
@@ -717,7 +773,12 @@ export class MapService {
     const { world, published, refs } = await this.content.sceneRefs();
     const npcLoc = npcLocations(state);
     const placeholders = unknownPlaceholders(state, this.deps.appearance);
-    const scenes = [...refs.values()].map((ref) => this.buildScene(ref, state, refs, npcLoc));
+    // 《闭架》只展示剧本自己的地点与场景文案；沙盒地图的场景/旧人物/旧剧情不进入本房地图。
+    const closed = isClosedStacksRoom(state);
+    const sceneRefs = closed
+      ? [...refs.values()].filter((ref) => STORY_LOCS.has(ref.scene.id))
+      : [...refs.values()];
+    const scenes = sceneRefs.map((ref) => this.buildScene(ref, state, refs, npcLoc));
     const npcItems = Object.values(state.entities)
       .filter((e) => e.kind === "npc" && e.status !== "tombstoned")
       .map((e) => {
@@ -760,7 +821,8 @@ export class MapService {
       player: { actorId, locId: state.room.scene.locId },
       scenes,
       npcs,
-      published: published.map((s) => s.id),
+      // 沙盒用户场景不属于《闭架》，不在地图响应里出现（避免悬空入口）。
+      published: closed ? [] : published.map((s) => s.id),
     };
   }
 
@@ -774,21 +836,16 @@ export class MapService {
     const coords = this.coordsOf(state.entities[template.id], template);
     const presentNpcIds = [...npcLoc.entries()].filter(([, loc]) => loc === template.id).map(([id]) => id);
     const closed = isClosedStacksRoom(state);
-    const visibleLinks = template.links.filter((link) => {
-      if (!closed) return true;
-      if (link.kind === "npc") return isLive(state, link.id);
-      if (link.kind === "dialogue") {
-        return template.dialogues.some((dialogue) => dialogue.id === link.id && isLive(state, dialogue.npcId));
-      }
-      return true;
-    });
+    const story = closed ? STORY_LOCS.get(template.id) : undefined;
+    // 剧本地点沿用沙盒地图的坐标，但名称/描述/链接只取《闭架》自己的数据，不继承旧校园场景。
+    const visibleLinks = closed ? [] : template.links;
     const residentNpcIds = visibleLinks.filter((link) => link.kind === "npc").map((link) => link.id);
     const links = visibleLinks.map((link) => this.buildLink(link, template, refs, state));
     return {
       id: template.id,
-      name: template.name,
-      desc: template.desc,
-      tags: template.tags,
+      name: story?.name ?? template.name,
+      desc: story?.desc ?? (closed ? "" : template.desc),
+      tags: story ? [] : template.tags,
       x: coords.x,
       y: coords.y,
       status: template.status,
@@ -807,11 +864,11 @@ export class MapService {
     refs: Map<string, SceneRef>,
     npcLoc: Map<string, string>,
   ): MapSceneDetail {
-    const dialogues = isClosedStacksRoom(state)
-      ? ref.scene.dialogues.filter((dialogue) => isLive(state, dialogue.npcId))
-      : ref.scene.dialogues;
+    const closed = isClosedStacksRoom(state);
+    // 沙盒场景对话含旧角色台词，不注入带剧情视图的房间。
+    const dialogues = closed ? [] : ref.scene.dialogues;
     const detail: MapSceneDetail = { ...this.buildScene(ref, state, refs, npcLoc), dialogues };
-    if (ref.anchorLocId !== undefined) detail.anchorLocId = ref.anchorLocId;
+    if (!closed && ref.anchorLocId !== undefined) detail.anchorLocId = ref.anchorLocId;
     return detail;
   }
 
@@ -853,12 +910,16 @@ export class MapService {
     if (depth > INSTALL_MAX_DEPTH) return fail("E_ILLEGAL_OP", "场景锚点链过深，拒绝懒安装");
     const ref = refs.get(locId);
     if (!ref) return fail("E_SCENE_NOT_FOUND", `场景 ${locId} 不存在`);
+    const pre = await this.deps.store.snapshot(roomId);
+    // 防御性收口：即使上层没挡住，闭架房的懒安装也不得创建/接入非剧本地点。
+    if (isClosedStacksRoom(pre) && !STORY_LOCS.has(locId)) {
+      return fail("E_SCENE_NOT_FOUND", "场景不存在");
+    }
     if (ref.scene.status !== "built") return fail("E_FORBIDDEN", `${ref.scene.name}尚未建成，不能进入`);
     if (ref.anchorLocId === undefined) {
       return fail("E_SCENE_NOT_FOUND", `地点实体 ${locId} 不在本房间`);
     }
     // 锚点可能也是"已发布未安装"的用户场景，先递归装它，保证 located_in 两端 live
-    const pre = await this.deps.store.snapshot(roomId);
     if (!isLive(pre, ref.anchorLocId)) {
       const anchorFail = await this.installScene(roomId, ref.anchorLocId, refs, depth + 1);
       if (anchorFail) return anchorFail;

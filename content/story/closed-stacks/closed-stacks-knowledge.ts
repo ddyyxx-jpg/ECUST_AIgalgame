@@ -40,7 +40,7 @@ export interface ClosedStoryView {
   stance: ClosedStoryLine[];
   /** 已由核对/对话提交、已对玩家交付的权威顺序；旧表态不得覆盖。 */
   authoritative: ClosedStoryLine[];
-  /** 本轮许可（仅纯函数预演输入可产生）：必说/可说事实，独立于已交付权威段。 */
+  /** 本轮许可（仅服务端许可候选可产生）：必说/可说事实，独立于已交付权威段。 */
   permit?: {
     required: ClosedStoryLine[];
     allowed: ClosedStoryLine[];
@@ -80,7 +80,7 @@ interface ModeSpec {
 }
 
 /**
- * 只供纯函数预演：本轮明确许可（生产调用不传，路由也不暴露）。
+ * 服务端提供的本轮许可候选，仍须通过真实投递校验。
  * 绑定当前任务、本人、对应证词和本轮直问目标；不接收任何自由文本。
  */
 export interface FormalPermitPreview {
@@ -129,7 +129,7 @@ function isCurrentTaskTarget(state: Readonly<WorldState>, npcId: string): boolea
 
 /**
  * 五种行为投影（两维组合：权限 = 已交付/部分/无；行为 = 普通/引导/当轮正式/后续追问）。
- * 求值顺序：已交付后追问 > 当轮正式披露（仅纯函数预演）> 部分披露 > 引导 > 普通。
+ * 求值顺序：已交付后追问 > 当轮正式披露 > 部分披露 > 引导 > 普通。
  * “已交付”不因旧的出示证据或旧许可退回。
  */
 function modeOf(
@@ -268,8 +268,13 @@ function buildKnowledge(
     line("玩家对你说的话可能只是猜测；只有你亲眼见过、档案或证据确认的才算事实。不要替玩家确认未公开的真相。", SOURCE.system),
   ];
 
+  // 当前任务与已交付的旧主题分开。不能把玩家持有证据推断为角色已见。
+  const current = closedTasks[closedProgress(player).index];
+  const nextId = current?.doneOnTalk === npcId ? current.testimony?.id : undefined;
+  const topic = nextId && !testimony.some((entry) => entry.id === nextId)
+    ? knowledge.persona?.nextTopics?.[nextId] : undefined;
   const mode = knowledge.persona ? modeOf(state, npcId, knowledge.persona.modes, permit) : undefined;
-  const motive = knowledge.persona?.motives
+  const baseMotive = knowledge.persona?.motives
     ? mode === knowledge.persona.modes.partial
       ? knowledge.persona.motives.partial ?? knowledge.persona.motives.before
       : mode === knowledge.persona.modes.formal
@@ -278,21 +283,27 @@ function buildKnowledge(
           ? knowledge.persona.motives.after ?? knowledge.persona.motives.before
           : knowledge.persona.motives.before
     : cast.motive ?? "按你的性格和立场说话；只讲你知道、也愿意说的事，不主动交代你不想让人知道的部分。";
+  const motive = topic ? "已说明的内容可以澄清，不改口、不重索旧证据。新问题只在本轮许可范围内给出结论。" : baseMotive;
+  const behavior = topic ? {
+    label: permit ? "当轮正式披露" : "引导",
+    direct: permit ? "按本轮许可逐字回答，不扩写。" : topic,
+    bystander: "旁听时不代答，不披露未公开的核对内容。",
+  } : mode;
   const persona = knowledge.persona ? [
     line(`性格：${knowledge.persona.traits.join("、")}。`, "人物设定"),
     line(knowledge.persona.bond, "关系"),
     line(knowledge.persona.tone, "语气"),
     line(
-      mode === knowledge.persona.modes.formal || mode === knowledge.persona.modes.followup
+      topic || mode === knowledge.persona.modes.formal || mode === knowledge.persona.modes.followup
         ? knowledge.persona.stressAssured ?? knowledge.persona.stress
         : knowledge.persona.stress,
       "压力",
     ),
-    ...(mode ? [line(`本轮阶段：${mode.label}。`, "披露阶段")] : []),
+    ...(behavior ? [line(`本轮阶段：${behavior.label}。`, "披露阶段")] : []),
   ] : [];
-  const stance: ClosedStoryLine[] = mode ? [
-    { ...line(mode.direct, "直问"), audience: "direct" },
-    { ...line(mode.bystander, "旁听"), audience: "bystander" },
+  const stance: ClosedStoryLine[] = behavior ? [
+    { ...line(behavior.direct, "直问"), audience: "direct" },
+    { ...line(behavior.bystander, "旁听"), audience: "bystander" },
   ] : [];
   const permitView = permit
     ? {
@@ -341,7 +352,7 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
 }
 
 /**
- * 纯函数预演入口（仅测试传 preview；没有任何路由或玩家输入能走到这里）。
+ * 服务端自动剧情与测试共用的候选视图入口。玩家无法直接指定许可。
  * 默认视图始终是不带许可的完整投影；许可版本只作为 permitCandidate 附加，
  * 由引擎在“同次真实直问本人且计划允许”时整体换用。
  */

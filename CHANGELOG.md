@@ -1,5 +1,68 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-3b R1 收尾（场景/公开记录/提示对齐）
+
+- 陆廷现场场景 `knowledge.json` 改为中性走廊描述（去掉“你约了人谈 1985 年的名册”），并检查同人 stress/scenes/seed/旧事实不重述未公开目的；`zhou_public_backdoor_record` 改为与 t8 reveal 一致的“保卫处记录显示，馆长 18:20 到过图书馆后门。”，不提前认目的/证人；`tasks.json` t9 detail/reason/clue 同步主体，failHint 明确 A/B 两方面都需问清、可分轮完成（t7/t8 单方向不误改）。
+- 测试：`closed-stacks-g5a3b-r1.test.ts` 增补真实 HTTP 系统块的新场景公共文本、旧场景目的片段与公共记录主体断言，并断言 t9 的 `/story` 可见 detail/clue/failHint 与数据一致；`177-personas.test.ts` 将 scene 纳入未授权投影检查并增补新私有片段。未改真相、证词/题面、阈值、引擎、回执、契约或开关。
+- 验证：定向 17 测试、全量双 worker 237 文件 1908 测试、`typecheck`、`check:contract` 10 项、`build:web`、`g0-audit-probe --strict` findings=0 notes=5、`git diff --check` 全部通过。
+
+## 未发布 — 闭架 G5a-3b R1（未授权系统投影收口）
+
+- 修复陆廷 t9 未公开事实无条件进入系统投影：`zhou_share_backdoor`（后门找周文英谈名册）与 `zhou_witness_alibi`（17:55 签字/18:15 饭店/服务员）保留原文、来源与 stance，增加 `activeWhen: { testimonyDelivered: "ts_zhou_timeline" }`；证词正式交付前不进入 `known`/`witnessed`/`permit.allowed` 与模型系统块，交付后按已交付历史进入追问。新增公开记录 `zhou_public_backdoor_record`（只含“18:20 有人到过图书馆后门”，`stepAtLeast:"t9"`），不绑定目的/找人/谈事；捐赠仪式公开事实仍不等于承认名单。未改真相、证词/题面、t3、回执、契约或开关。
+- 新增 `apps/server/src/closed-stacks-g5a3b-r1.test.ts`：真实 HTTP + 模型端口捕获系统块，断言普通 t8、引导 t9、点 partial、旁听、换目标、历史记忆/旧 seed、自动 A/B partial 后重启补另一点（零重判、零模型、逐字交付、清点、追问与收件隔离）；`closed-stacks-177-personas.test.ts` 增补陆廷未授权五态逐片段断言。定向 `closed-stacks-g5a3b*`、`closed-stacks-177-personas`、`closed-stacks-g5a3b.test.ts` 均通过。
+- 真实网关探针（临时房，前置 t1–t8 显式 verify + 受控 judge 8 次，t9 真实 Jev/业务 LLM）：真实 HTTP 旁听顾青 → 自动 A partial → 重启同房同玩家 → 自动 B complete 逐字交付 → 追问 → 换目标；83 项检查全部通过，真实模型 8 次、真实 Jev 2 次；审核 Noop。attempt1 因探针脚本误期望 3 次 Jev 而失败（非产品失败），保留失败文件；最终结果 `G5a-3b-r1-real-probe-redacted.json`，脱敏时窗 15:35:17–15:35:32 +08:00。
+- 验证：`npm run typecheck` 通过；定向 `closed-stacks-g5a3b*`、`closed-stacks-177-personas`、`closed-stacks-g5a3b.test.ts` 通过；全量双 worker 237 文件 1907 测试通过；`check:contract` 10 项全过；`build:web` 116 modules；`g0-audit-probe --strict` findings=0 notes=5；`git diff --check` 通过。未 push/PR/部署/amend 前笔。
+
+## 未发布 — 闭架 G5a-3b（t9 两点累积与 typed v3 回执）
+
+- 新增 t9 步骤 profile（陆廷/第一教学楼，前置 `ev_guard_sighting`，产出 `ev_director_timeline`，证词 `ts_zhou_timeline`）：A=1985 年捐赠名单经手责任/具体经手情况，B=当晚行程/在何处/为何到后门；A→B、B→A、同句 AB 均 complete，单点 partial、重复 unchanged、clarify/conflict 保留旧点，合齐清点；A/B 阈值 0.70、X 阈值 0.50；严格解码（完整概率/有限/和在容差内/choice 最大/confidence 不替代，X 平局为合法 clarify），显式与自动共用题面/严格解码/纯转移，一次联合 Jev，不照搬 t3 support 或关键词兜底。
+- 新增独立隐藏 `story_t9_points`（空/A/B/AB，`writableBy:"story.verify"`，`dialogue.speak` 不能写），点键仅由可信 step profile 映射；新增可复用多点 typed v3 回执 `{v:3,k,s,fp,step,target,r,fb,p,a}` 与批次校验（严格绑定 step/target/prior/真实批次/前序/反馈/指纹/证词/记忆；partial 写点、complete 清点并交付证词/证据/双方记忆同批原子；unchanged/clarify/conflict 只写回执）；旧 t9 v1 成败回执与 t3 v2 重放只读兼容，同 ID 不重判；自动 v2 成功记录按步骤校验，t3 与 t9 互不解释；outbound 统一剥离新点键与回执。
+- `tasks.json` t9 标题/detail/clue/reason/failHint 对齐“经手/行程两方向”，旧 schema 字段改非判定中性占位；陆廷未许可 normal/guidance/partial 引导中性化，不给完整时间线/饭店/证人/未问到的答案；证词/真相/reveal/gateReply 未改。Web 只改 partial 中性文案（继续追问未问清方向），不显点/概率/未发生台词。
+- 新增 `closed-stacks-g5a3b.fixture.ts`、`closed-stacks-g5a3b.test.ts`、`closed-stacks-g5a3b-edge.test.ts`、`closed-stacks-g5a3b-failure.test.ts`、`closed-stacks-g5a3b-unit.test.ts`，并更新 step-judge/closed-stacks/g1a/177b 等测试；覆盖显式/自动两方向、重复/重启/并发/append 失败恢复、坏包/拒审/改写/沉默/alias/错人/私语/旁听/缺前置、t3–t9 同档互不干扰、旧回执重放。
+- 真实网关探针（本地 opt-in，临时脚本用后删除）：三间新房均走真实 `createApp`/`registerRoutes`/`FileStore` 与真实 HTTP；t1–t8 用受控 judge 作显式前置（24 次受控判定，不用真实 Jev/模型）；t9 用真实业务 LLM 与 Jev：r1 显式 A partial→错前提(conflict)/切题(unchanged)/关键词堆砌(unchanged)→自动 B complete；r2 自动 B partial（无证词/无严格许可）→显式 A complete；r3 自动同句 AB 一次 complete；均停在 t10，`/state`/SSE/模型提示词无私有键，严格逐字许可/证词只在陆廷完成轮提示词、同场顾青旁听无严格许可段或逐字模式。真实 Jev 8 次、真实模型 6 次（3 陆廷+3 顾青旁听，全部 JSON 可解析、无重试），审核 Noop。attempt1 因探针脚本把旁听模型调用计入“每轮 1 次”期望失败（探针口径问题）并保留失败文件；attempt2 通过 117 项；补充严格许可/旁听标志后 attempt3 通过 118 项；脱敏时窗 15:15:00–15:15:08 / 15:15:08–15:15:14 / 15:15:15–15:15:17 +08:00。
+- 验证：定向 `closed-stacks-g5a3b*`、step-judge、g5a1/2/3a、t3 route、177/177b/g1a 等通过；全量双 worker 236 文件 1904 测试通过；`typecheck`、`check:contract`（10 项）、`build:web`（116 modules）、`g0-audit-probe --strict`（findings=0 notes=5）、`git diff --check` 通过。未 push/PR/部署/amend 前笔。
+- 未改公开契约/开关/默认关闭、13 op/事件/错误码、`CONTRACT_VERSION`、静态提示词模板/PROMPT_VERSION/CONVERSATION_PROMPT_VERSION、t3 冻结行为、t45。
+
+## 未发布 — 闭架 G5a-3a 补正（t7/t8 可见引导与旧 schema 占位）
+
+- 修正上次 G5a-3a 报告/数据的遗漏：t7/t8 的 `verify.claims` 之前仍保留旧判定文案（t7 含 10 月 20 日、t8 含推车方向并写“遗漏任一”）；现按既有 schema 改为明确非判定用的中性占位，注明生产真源是步骤 profile，legacy 已被 profile 拒绝、不重开；`gateGroups` 同步改为中性占位。旧版红测保持独立（仍用旧问法与旧响应），不依赖这些字段。
+- t7 标题去除未披露的“名册”字样（问旧书商收书线索）；t8 标题改为“问夜班保安目击”，detail/reason/clue 只保留监控缺口与 18:10 操场侧门目击方向，不提示书车事实、不暗示在岗巡逻；t7/t8 `failHint` 不再伪造 NPC 已说过的话。t7 `reveal` 的体育场侧门统一为操场侧门；已核对 GET /story 与上一任务 reveal，t6 无旧书市场提前披露，t7 无账本日期/旧西装提前显示，t8 无书车/离岗/方向/旧西装提前显示；未改真相、已交付证词、gateReply 或正式交付事实。
+- 定向补充 `closed-stacks-g5a3a.test.ts` 对 t7/t8 标题、detail/clue/reason/failHint、旧 schema 占位、GET /story 与 journal 的可见/不可见断言；`closed-stacks-step-judge.test.ts` 等共享 `claims` 的既有测试仍由假判定器接受。`docs/14-G4自动剧情接入.md` 与 G5a-3a CHANGELOG 口径同步修正。
+
+## 未发布 — 闭架 G5a-3a（t7/t8 对话推进与可见引导对齐）
+
+- 新增 t7（老赵/一食堂小卖部）与 t8（老孙/操场侧门）步骤判定 profile，复用严格 `decodeT12Answers`、`verdict`/`complete` 题形与 0.60/0.50 阈值：t7 认可询问收过馆里的书/《四库全书总目》、卖书人特征或旧书账本记录任一方向；t8 认可询问监控缺口（18:00–18:10 十分钟）或 18:10 在侧门看见谁/什么任一方向；不要求预知装束、账本日期、推车方向、离岗等未披露答案。错前提/未经证实断言（如 t7“你上周偷了那本书”、t8“18:10 在岗巡逻/看见陈默推书车/监控没缺”）即使带问号也不算；否定/撤销、关键词堆砌、无关、只问价/是否认识某人等不算；题面不泄正式证词原句。
+- t7/t8 `tasks.json` 的 `clue`/`detail`/`reason`/`failHint` 对齐“任一方向即可、不预知答案”，移除离岗抽烟等提前泄露；旧 schema 字段 `gateGroups`/`verify.claims`/`verify.reject` 改为明确非判定用的中性占位（生产真源是步骤 profile，legacy 不重开；详见 G5a-3a 补正）；`testimony`/`reveal`/`gateReply` 的事实与真相不变。`knowledge.json` 老赵 `normal`/`guidance` 与老孙 `normal`/`guidance`/`partial` 的引导句改为中性二选一/三选一提示，未改 secret/withheld/formal/permit。
+- 自动与显式复用 G5a profile 链路：`g4C2b=true` 下 t7/t8 走 pending→一次 Jev→EventLog prior/state 复核→complete 才挂正式逐字许可→受限写原子终批（台词+step/证据/证词/双方记忆+v2 自动成功记录）；显式 `/story/verify` 走同一判定与前置/历史校验，继续写 v1 回执；`g4B2=true` 单独仍只处理 t3；t3 冻结题面/阈值/历史/v2 回执、t6 无目标显式推理、默认关闭/配置面/引擎/公开契约/SSE/Web/静态提示词版本均未变。
+- 新增 `closed-stacks-g5a3a.fixture.ts`、`closed-stacks-g5a3a.test.ts`、`closed-stacks-g5a3a-edge.test.ts`（真实 `createApp`/`registerRoutes`/`FileStore`/HTTP）：t7 旧版自然问法自动一判推进 t8 与显式通过；t6→t7 自动→t8 自动→t9 链、逐字交付、`/story` 与判定 wire 不泄答案；重启同 ID 零增量/零新判定、改文 409、显式 t8 重放/冲突；缺在场/地点前置 409、私语/广播/错对象零自动判、旁听旧话不入判定、许可段不进旁听 prompt；输入/输出审核阻断、改写拒绝、坏包 pending/同 ID 409/新 ID 继续、t8 最终 append 失败重试零新判定/零新模型、alias 入口、并发只判一次/推进一次、无快照 pending 重启。同步更新 `closed-stacks-step-judge.test.ts`、`closed-stacks.test.ts`、`closed-stacks-177-personas.test.ts`、`closed-stacks-g5a2.fixture.ts`。
+- 真实网关探针（本地 opt-in，临时脚本用后删除）：同一新房真实 createApp/registerRoutes/FileStore + 真实 HTTP，t1–t6 明确用受控 judge 作显式前置；t7/t8 使用真实业务 LLM 与 Jev，覆盖自然问法（各只问一个方向）、t7/t8 错前提与错对象、受控一次非逐字失败后重问、t4 缺证据 409 零判定、逐字许可只给目标/旁听无许可段。首次探针真实 Jev 对 t7“偷书”错前提误放行，失败保留于 `G5a-3a-real-probe-attempt1-failed-redacted.json`；随后补强 t7/t8 判定题面错前提规则并重跑：66 项断言全过，真实 Jev 5 次、真实模型 3 次、受控失败模型 1 次、受控前置 judge 6 次，0 错误、无重试；成功次脱敏时窗 2026-12-15 14:12:53–14:13:05 +08:00；审核环境未配置独立审核器仍为 Noop。
+- 验证：定向 `closed-stacks-step-judge`/`g5a3a`/`g5a3a-edge` 13 测试通过；全量 `npx vitest run --minWorkers=1 --maxWorkers=2` 232 文件 1886 测试通过；`typecheck`、`check:contract`、`g0-audit-probe --strict`、`build:web`、`git diff --check` 通过。未实现 t9/G5b，未 push/PR/部署/amend。
+
+## 未发布 — #188 返工：旧档越界起点单向脱困与共享路径判定
+
+- 修复旧《闭架》档玩家被留在遗留沙盒地点后被困住：`content/modules/map/path.ts` 新增 `travelPath`，服务端 `/map/travel` 预检与 `map` 模块实际寻路共用。合法剧情起点只在 `story.json` 地点子图内走；遗留越界起点允许一步直接回到相邻合法剧情地点后再沿剧情子图走；无直接相邻剧情地点的旧多用户场景多级锚点链不借道老地点，服务端在 Turn 前返回 `E_NOT_ADJACENT`，不瞬移、不改档、不白扣行动点。目标仍不能是旧地点，不能创建沙盒实体或重新进入。
+- 闭架房移动响应的 `turn.patch` 状态投影隐藏非剧本地点实体及相连边，避免旧档遗留地点名称/描述/id 随响应带回；沙盒房间原有移动/懒安装/地图行为不变。
+- 测试：`closed-stacks-movement.test.ts` 补真实 `createApp`/`FileStore`/HTTP 持久化重启后从遗留起点脱困、不创建沙盒实体、不能重新进入及旧多级用户场景锚点链安全停住的回归；`module.closed-stacks.test.ts` 补模块直接从越界起点单向回剧情地点与多级边界。红跑先复现 `E_PRECONDITION` 与模块无路径，修复后通过。
+- 验证：`typecheck` 通过；`check:contract` 10/10；`build:web` 通过（116 modules）；`g0-audit-probe --strict` `findings=0 notes=5`；定向地图/隔离/移动相关 6 文件 76 测试通过；低并行全量 `npx vitest run --minWorkers=1 --maxWorkers=2` 230 文件 1878 测试全部通过；`git diff --check`（基线 16cad0f → 最终提交）通过；未 push、未改 PR、未改写历史。
+
+## 未发布 — #188 合并与《闭架》移动权限收口
+
+- 合并 #188 到本地分支并修复实际移动权限：`/map/travel` 与懒安装在 `isClosedStacksRoom` 房间解析到目标后、状态判定/懒安装之前只接受 `story.json` 地点；未安装的沙盒世界地图场景（含规划/在建）、旧存档已安装沙盒地点与用户发布场景均按 `E_SCENE_NOT_FOUND` 拒绝，错误不回显沙盒名称/id；不创建实体/边、不推进回合或剧情。`map` 模块 intent/tool 对非剧本目的地按 `E_REF_NOT_FOUND` 拒绝且不在沙盒地点上中转，`look`/`view` 不回显旧沙盒地点；沙盒房间原有懒安装与移动保持。新增真实 `createApp`/`FileStore`/HTTP 与模块红绿测试，隔离测试补 30s 显式超时，并对七名 NPC 行为 persona 与身份/档案分层补回归断言。
+- 合并前 #176/#178/#179 与 #184 两条并行分支都把 `CONVERSATION_PROMPT_VERSION` 从 `2026-12-14.1` 升到 `2026-12-15.1`；合并后 v2 会话提示词同时含两批变化，统一升为 `2026-12-15.2` 并同步 `docs/03` §10.66、`docs/prompts/CHANGELOG`（合并两条 15.1 记录并补 15.2）、`docs/v2/群聊对话架构.md`、`docs/v2/前端适配更新指南.md`（纠正过时 v1 版本为 `2026-12-15.1`）、`docs/v2/前端开发注意事项.md` 与引擎测试；v1 `PROMPT_VERSION` 保持 `2026-12-15.1`。数据沿用 #188 与 #178/#179 的纠偏，保留双方 CHANGELOG 条目；静态模板文本与公开契约（13 op/事件/错误码）不变。
+- 验证：`typecheck` 通过；`check:contract` 10 项通过；定向提示词/隔离/移动/地图与 `fail-mask-cost` 测试通过；`build:web` 通过（116 modules）；`g0-audit-probe --strict` findings=0 notes=5；低并行全量 `npx vitest run --minWorkers=1 --maxWorkers=2` 230 文件 1874 测试全部通过；`git diff --check`（基线 2b6b1a3 → 最终提交）通过；七个 PR head 均为当前 HEAD 祖先。未用真实外部模型，未 push/改 PR/部署/改写历史。
+
+## 未发布 — 闭架角色资料整合
+
+整合 #176、#178、#179 的六名 NPC 分阶段资料。林静、老许、顾青再次成为调查目标时，按当前任务的证词 ID 读取角色资料中的可选 nextTopics。已交付的旧证词留在权威段，新主题仅提供追问方向。正式许可仍需当前角色、任务与证词匹配且通过投递校验。未配置新主题时沿用原有行为。仅改变提示内容，公开接口、存档与判定规则不变。
+## 未发布 — #184 旧剧本残留清理与共享资源隔离
+
+- 人物数据以 `profiles.json` / `knowledge.json` / `tasks.json` 一致内容为准，直接修正错位旧称与旧性格：`story.json` 中陈默（原“马大嘴”）、陆廷（原“周主席/记仇”）、老赵（原“金算盘”）、老许（原“白打听/没有她不知道的事/嘴快”）、老孙（原“铁头/先动手再想/讲义气”）的 traits；`knowledge.json` 陈默 persona 移除“马大嘴”；`profiles.json` 陈默 line 去掉知识/证词均无依据的“借过很多人的钱”旧债设定。未改案情、证据、证词、步骤与结局。
+- 《闭架》与沙盒共享资源显式隔离：`bootstrap.ts` 的 `worldInfoFor` 对 `isClosedStacksRoom` 返回空，通用 `content/lorebook.json` 不再进入《闭架》v1 `/turns` 与 v2 `/conversation` 提示词；`map.ts` 的 `/map` 与移动返回的场景详情对《闭架》只取 `story.json` 的 8 个地点、地点名与 `sceneNotes`，不返回沙盒旧人物链接、场景对话、用户发布场景或旧地图描述；`content/modules/map` 的 `look`/`view` 同口径。沙盒（canon/world + world_map + scenarios/npcs）能力保持不变；未删除通用地图/推理/注册表能力，未复活旧开局/旧档。
+- 提示词版本：`CONVERSATION_PROMPT_VERSION` `2026-12-14.1` → `2026-12-15.1`，`PROMPT_VERSION` `2026-11-22.1` → `2026-12-15.1`；同步 docs/02 §6.6、docs/06 §4.1、docs/12、docs/prompts/CHANGELOG 与 v2 前端版本说明。静态模板文本、公开契约（13 op/事件/错误码）、`CONTRACT_VERSION 4.0.0` 不变。
+- 新增 `apps/server/src/closed-stacks-isolation.test.ts`：真实 `createApp` + 本地临时档 + 模型替身，覆盖新房换场、重启后再换场、NPC 组装提示词、`/map`、v1 look、`/state`、`/gallery` 不含沙盒 lorebook/旧角色/旧地图内容，以及沙盒房仍保留旧角色/旧地图/lorebook。
+- 验证：`typecheck` 通过；`check:contract` 10 项通过；定向 67 文件 469 测试中 467 通过（2 个 Windows 环境既有失败：`closed-stacks-g1b.persistence` 用 `/dev/null` 模拟写失败、`closed-stacks-g3.2a.fault` 用 chmod 0o555 模拟 append 失败，基线同样失败）；全量 222 文件 1814 测试中 1805 通过/4 跳过/5 失败，5 个失败均可在基线复现（`turn.action-points`×2、`check-playtest.guard`、`closed-stacks-g1b.persistence`、`closed-stacks-g3.2a.fault`）；`conversation-persistence` 在首次全量并行时偶发失败、单跑与末次全量通过。探针（本地临时档+模型替身）新房/换场/重启/沙盒日志见仓库外 `F:/AIgame/issue184-evidence/`。未用真实数据/密钥/真实模型，未 push/PR/评论/合并；未触碰 #180/#181/#182/#185。
+
+
 ## 未发布 — 闭架 G5a-2（t4/t5 对话推进与 t6 无 NPC 显式推理）
 
 - 新增 t4（老许/校医院）与 t5（顾青/教学楼）步骤判定 profile，复用严格 `decodeT12Answers`、`verdict`/`complete` 题形与 0.60/0.50 阈值，自动与显式同一题面/上下文/转移；t4 认可询问门锁/钥匙不匹配或法医对伤情/能否自己锁门的判断，区分求证“她能自己锁门吗”与断言“她肯定能自己锁门”，只问死亡时间/泛问法医不算；t5 认可追问配钥匙/登记字迹或部门钥匙使用/登记规则，不要求先说动机，纯动机“你为什么要私配钥匙”不算；题面不泄正式证词原句。
@@ -510,7 +573,7 @@
 - **简易用户系统**：邀请注册 + 用户名密码 + HttpOnly Cookie 会话；`userId` 由服务端签发；`/api/v1/auth/{register,login,logout,me,status,reset-password,password}` 与 `me.role/state/nickname?`；`authRequired=1` 时除公开端点外一律 401 `E_UNAUTHORIZED`。前端新增 `AuthScreen` / `use-auth` / `api-auth`，移除 localStorage 身份。
 - **房间授权 gate（#33）**：state/events/turns/map 系列/gallery/history 等房间端点先过存在性守卫（§10.15，#37）再校验成员资格，写操作绑定 `actorId` 与会话用户；有归属房间非成员 403，旧档在 `authRequired=1` 下默认不开放，admin-token 为运维例外。
 - **额度与行动核对（§5.2.10）**：额度状态机与行动核对、邀请码/角色/状态/重置凭证/会话撤销/总开关；额度账本追加 `fsync` + 坏行跳过计数（`skippedLines`）；管理员结案仅限 `unconfirmed` 且并发结案串行化；`defaultDailyTurns=null` = 不限。
-- **管理端点与审计日志（§5.2.9）**：`apps/server/src/admin-log.ts` 操作日志；`/api/v1/admin/*` 管理员令牌统一 sha256 + `timingSafeEqual`，显式令牌 <16 字符或熵 <96 bit 拒绝启动，带令牌失败按 IP 10 次/60s → 429 `E_RATE_LIMITED` + `Retry-After`；CSRF Origin 覆盖全部 auth 写路由；公开 `/health` 脱敏为 `{ok, contract}`，canonize 运维细节移入鉴权后的 `/admin/stats`。
+- **管理端点与审计日志（§5.2.9）**：`apps/server/src/admin/admin-log.ts` 操作日志；`/api/v1/admin/*` 管理员令牌统一 sha256 + `timingSafeEqual`，显式令牌 <16 字符或熵 <96 bit 拒绝启动，带令牌失败按 IP 10 次/60s → 429 `E_RATE_LIMITED` + `Retry-After`；CSRF Origin 覆盖全部 auth 写路由；公开 `/health` 脱敏为 `{ok, contract}`，canonize 运维细节移入鉴权后的 `/admin/stats`。
 - **部署资产**：`Dockerfile`、`docker-compose.yml`、`.dockerignore`、`.env.example`、`deploy/README.md`、`deploy/nginx-ecust-galgame.conf`（IP 直连 + 自签证书 + 404 catch-all 域名隔离）、`scripts/admin-init.ts`；账号库损坏 fail-fast（#35），旧 `users.json` 自动迁移为 `auth.json` v2（写盘前整体校验）。
 
 ### 修复 / 变更

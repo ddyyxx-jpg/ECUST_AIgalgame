@@ -106,7 +106,7 @@ describe("G4-C3-R1 严格逐字模式（引擎通用门禁）", () => {
       story: storyWithCandidate(strictCandidate),
     });
     const example = JSON.stringify({ kind: "speak", utterance: { content: EXACT } });
-    expect(fixed).toContain(`协议版本：${"2026-12-14.1"}`);
+    expect(fixed).toContain(`协议版本：${"2026-12-15.2"}`);
     expect(fixed).toContain("正式证词逐字模式");
     expect(fixed).toContain(example);
     expect(fixed).not.toContain("动作写在 utterance.action");

@@ -35,8 +35,14 @@ import {
 import { StoryCommitRefreshGate, type StoryCommitSignal } from "./story-refresh.ts";
 import InvestigationHud from "./InvestigationHud.tsx";
 import { useInvestigation } from "./useInvestigation.ts";
+import {
+  beginPropInspect, createPropInspectState, dismissPropInspect, inspectablePropsAt,
+  propInspectContext, settlePropInspect, syncPropInspectContext, type PropInspectState,
+} from "./prop-inspect.ts";
 import { shouldClearDraft, type DraftSnapshot } from "./story-verify.ts";
 import { CLOSED_STACKS_SCENARIO, type EndingChoice } from "./story-api.ts";
+import EndingPanel from "./EndingPanel.tsx";
+import { resolveEndingCard, type EndingResultRecord } from "./ending-flow.ts";
 import { npcArtId, phaseLabel } from "./ui.ts";
 import type { Line, LineKind } from "./ui.ts";
 
@@ -197,13 +203,26 @@ export default function ChatPanel({
   const [action, setAction] = useState("");
   /** 调查房：输入框切到"核对证据"，与普通 NPC 对话共用同一个输入框。 */
   const [verifyMode, setVerifyMode] = useState(false);
-  const [endingChoice, setEndingChoice] = useState<EndingChoice["id"] | null>(null);
+  /** 本次成功响应带回的结局；重进房/刷新只依赖视图里可恢复的已完成信息。 */
+  const [endingResult, setEndingResult] = useState<EndingResultRecord | null>(null);
   // 进房后用户尚未选择说话类型/输入内容时，不提前弹校验提示（避免一进房就报"请填写说话内容或动作"）
   const [v2Touched, setV2Touched] = useState(false);
   const isInvestigation = heroId === CLOSED_STACKS_SCENARIO;
   const investigation = useInvestigation(roomId, actorId, isInvestigation);
   const commitGate = useRef(new StoryCommitRefreshGate());
   const dockBusy = busy || investigation.pending;
+  // 道具检查：本地反馈只跟随当前房间/角色/室内/步骤/位置；换场即失效。
+  const [inspectFeedback, setInspectFeedback] = useState<PropInspectState>(createPropInspectState);
+  const inspectContext = propInspectContext({
+    roomId, actorId, interiorId: inside, step: investigation.view?.step ?? null, locId: pos?.locId ?? null,
+  });
+  const inspectView = syncPropInspectContext(inspectFeedback, inspectContext);
+  const inspectRef = useRef(inspectView);
+  inspectRef.current = inspectView;
+  const inspectContextRef = useRef(inspectContext);
+  inspectContextRef.current = inspectContext;
+  const inspectBusyRef = useRef(dockBusy);
+  inspectBusyRef.current = dockBusy;
   const logRef = useRef<HTMLDivElement | null>(null);
   // 完成回调必须读“回调发生时”的真实草稿，不能读点击闭包里的旧值。
   const inputRef = useRef(input);
@@ -245,12 +264,60 @@ export default function ChatPanel({
   useEffect(() => {
     // 换房/换身份/换调查步骤/结束调查时，不把上一段的核对模式或结果带过来。
     setVerifyMode(false);
-    setEndingChoice(null);
   }, [roomId, actorId, investigation.view?.step, isInvestigation]);
+
+  useEffect(() => {
+    // 换房/换身份/退出调查：丢弃上一间的成功响应；刷新后的回看只认当前视图。
+    setEndingResult(null);
+  }, [roomId, actorId, isInvestigation]);
 
   useEffect(() => {
     if (!investigation.view?.current) setVerifyMode(false);
   }, [investigation.view?.current]);
+  // 把换场后的清空真正写回状态：否则离开再回到同一室内，旧发现会按相同上下文复活。
+  useEffect(() => {
+    const next = syncPropInspectContext(inspectRef.current, inspectContext);
+    inspectRef.current = next;
+    setInspectFeedback(next);
+  }, [inspectContext]);
+
+  function inspectProp(propId: string): void {
+    // 读 ref 而不是渲染闭包：同一帧内的第二次点击也拿得到"已经在途"的状态。
+    const started = beginPropInspect(inspectRef.current, inspectContextRef.current, propId, inspectBusyRef.current);
+    const request = started.request;
+    if (!request) {
+      if (started.state !== inspectRef.current) {
+        inspectRef.current = started.state;
+        setInspectFeedback(started.state);
+      }
+      return;
+    }
+    inspectRef.current = started.state;
+    setInspectFeedback(started.state);
+    void investigation.inspect(propId).then((outcome) => {
+      // 旧场景的响应按请求号/上下文丢弃；当前场景的结果才落到本地提示。
+      const next = settlePropInspect(
+        inspectRef.current,
+        request,
+        {
+          ok: outcome.status === "ok",
+          facts: outcome.status === "ok" ? outcome.facts : undefined,
+          error: outcome.status === "failed" ? outcome.error : undefined,
+          skipped: outcome.status === "skipped",
+        },
+        inspectContextRef.current,
+      );
+      inspectRef.current = next;
+      setInspectFeedback(next);
+    });
+  }
+
+  function dismissInspect(): void {
+    const next = dismissPropInspect(inspectRef.current, inspectContextRef.current);
+    inspectRef.current = next;
+    setInspectFeedback(next);
+  }
+
   // 是否"跟着最新一条走"：玩家往上翻历史时不打扰，回到底部附近后自动恢复跟随
   const stickRef = useRef(true);
   /**
@@ -556,6 +623,14 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   const submitDisabled = dockBusy || !state || (verifyActive
     ? !input.trim() || !investigation.view?.current
     : !v2Check.ok);
+  const endingCard = resolveEndingCard(investigation.view, endingResult);
+  const submitEnding = (choice: EndingChoice["id"]) =>
+    investigation.ending(choice).then((result) => {
+      // 只把真正成功的响应记成收尾卡；失败保留原选择，由组件解锁后重试。
+      if (result.ok && result.ending && result.step) {
+        setEndingResult({ ...result.ending, step: result.step });
+      }
+    });
 
   // 候选行动：只依赖 suggestions，kind 由来源给出；去重/编号在纯函数里做（见 candidates.ts）
   const candidates = useMemo(() => isInvestigation ? [] : buildCandidates(suggestions), [isInvestigation, suggestions]);
@@ -661,7 +736,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   }, [candidates, state, overlayOpen, talking, talkingName, onPick, activateCandidate]);
 
   return (
-    <div className="world-page">
+    <div className={investigation.view?.current?.props.length ? "world-page has-scene-props" : "world-page"}>
 
       <div className="world-shell">
         {insideInterior ? (
@@ -675,8 +750,10 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             onTalk={talkTo}
             onExit={() => setInside(null)}
             onNearbyChange={setNearby}
-            props={investigation.view?.current?.props.filter((prop) => prop.locId === inside)}
-            onInspect={(propId) => void investigation.inspect(propId)}
+            props={inspectablePropsAt(investigation.view?.current?.props, inside)}
+            onInspect={inspectProp}
+            inspectFeedback={inspectView}
+            onDismissInspect={dismissInspect}
           />
         ) : (
           <CampusMap
@@ -924,35 +1001,14 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             </ul>
           </details>
         )}
-        {investigation.view?.endings && investigation.view.endings.length > 0 && (
-          <div className="investigation-endings" role="group" aria-label="结局选择">
-            {investigation.view.endings.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                className={`btn${endingChoice === entry.id ? " active" : ""}`}
-                aria-pressed={endingChoice === entry.id}
-                onClick={() => setEndingChoice(entry.id)}
-                disabled={dockBusy}
-              >
-                {entry.label}
-              </button>
-            ))}
-            {endingChoice && (
-              <button
-                type="button"
-                className="btn primary"
-                disabled={dockBusy}
-                onClick={() => {
-                  void investigation.ending(endingChoice).then((ok) => {
-                    if (ok) setEndingChoice(null);
-                  });
-                }}
-              >
-                确认：{investigation.view.endings.find((entry) => entry.id === endingChoice)?.confirm}
-              </button>
-            )}
-          </div>
+        {isInvestigation && investigation.view && (investigation.view.endings.length > 0 || endingCard) && (
+          <EndingPanel
+            key={`${roomId}:${actorId}:${investigation.view.step}`}
+            choices={investigation.view.endings}
+            achievement={endingCard}
+            disabled={dockBusy}
+            onEnding={submitEnding}
+          />
         )}
         {investigation.error && (
           <div className="err" role="alert">

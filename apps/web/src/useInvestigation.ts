@@ -4,6 +4,7 @@ import {
   type EndingChoice, type Investigation, type StorySubmit,
 } from "./story-api.ts";
 import { validateInvestigation } from "./story-view-validate.ts";
+import { storyEndingOf, type StoryEnding } from "./ending-flow.ts";
 import {
   OperationOwnership, ViewSequence, clearDraftAfter, nextVerifyRequest, submitVerify, verifyFeedbackText,
   type VerifyAttempt, type VerifyDraft, type VerifyOutcome, type VerifyRequest, type VerifyResult,
@@ -26,6 +27,11 @@ export interface VerifyRun {
   accepted?: boolean;
   completedStep?: string;
 }
+
+/** 结局/检查这类调查写操作的结果；ending 只在服务端真的返回有效结局时存在。 */
+export type InvestigationWriteRun =
+  | { ok: true; step: string; facts: string[]; ending?: StoryEnding }
+  | { ok: false; error?: string };
 
 export function useInvestigation(roomId: string, actorId: string, enabled: boolean) {
   const connection = useRef<AbortController | null>(null);
@@ -100,11 +106,11 @@ export function useInvestigation(roomId: string, actorId: string, enabled: boole
   async function run(action: (signal: AbortSignal, step: string) => Promise<{
     investigation: Investigation; facts: string[]; accepted?: boolean;
     ending?: { id: string; label: string; reply: string };
-  }>): Promise<boolean> {
+  }>, reportError = true): Promise<InvestigationWriteRun> {
     const signal = connection.current?.signal;
-    if (!signal || !view?.current) return false;
+    if (!signal || !view?.current) return { ok: false };
     const op = ops.current.begin();
-    if (op === null) return false;
+    if (op === null) return { ok: false };
     const gen = generation.current;
     viewSeq.current.invalidate();
     setPending(true);
@@ -113,14 +119,22 @@ export function useInvestigation(roomId: string, actorId: string, enabled: boole
       const result = await action(signal, view.step);
       if (!validateInvestigation(result.investigation)) throw new Error("调查返回结构不完整。");
       const nextFacts = Array.isArray(result.facts) && result.facts.every((fact) => typeof fact === "string") ? result.facts : [];
-      if (!applyWrite(result.investigation, nextFacts, signal, gen)) return false;
-      return true;
+      if (!applyWrite(result.investigation, nextFacts, signal, gen)) return { ok: false };
+      const ending = storyEndingOf(result.ending);
+      return {
+        ok: true,
+        step: result.investigation.step,
+        facts: nextFacts,
+        ...(ending ? { ending } : {}),
+      };
     } catch (e) {
       if (!signal.aborted && gen === generation.current && ops.current.owns(op)) {
-        setError(e instanceof Error ? e.message : "调查暂时无法提交。");
+        const message = e instanceof Error ? e.message : "调查暂时无法提交。";
+        if (reportError) setError(message);
         await refresh(signal).catch(() => {});
+        return { ok: false, error: message };
       }
-      return false;
+      return { ok: false };
     } finally {
       // 同代本人无条件释放；旧操作（已被新代/新锁取代）绝不碰新锁。
       if (gen === generation.current && ops.current.owns(op)) {
@@ -224,11 +238,15 @@ export function useInvestigation(roomId: string, actorId: string, enabled: boole
     return submit(current.request);
   }
 
-  function inspect(propId: string): Promise<boolean> {
-    return run((signal, step) => inspectStory(roomId, step, propId, signal));
+  async function inspect(propId: string) {
+    // 在道具旁显示失败原因。换房、过期或另一操作进行中时不展示错误。
+    const result = await run((signal, step) => inspectStory(roomId, step, propId, signal), false);
+    if (result.ok) return { status: "ok" as const, facts: result.facts };
+    if (result.error) return { status: "failed" as const, error: result.error };
+    return { status: "skipped" as const };
   }
 
-  function ending(choice: EndingChoice["id"]): Promise<boolean> {
+  function ending(choice: EndingChoice["id"]): Promise<InvestigationWriteRun> {
     return run((signal) => endStory(roomId, choice, signal));
   }
 

@@ -288,10 +288,10 @@ it("G2 陈默样板：性格/关系/语气/压力与直问/旁听边界按已提
     for (const keyword of ["复本", "借了林晓的校园卡", "把借校园卡和复本的事说清楚"]) {
       expect(JSON.stringify([before.persona, before.stance, before.profile]), keyword).not.toContain(keyword);
     }
-    for (const id of [LIN, JIN, "npc_closed_bai", "npc_closed_yan", "npc_closed_zhou", "npc_closed_lu"]) {
-      const other = closedStacksKnowledge(fresh, id)!;
-      expect(other.persona, id).toEqual([]);
-      expect(other.stance, id).toEqual([]);
+    for (const id of [LIN, JIN, "npc_closed_lu", "npc_closed_zhou", "npc_closed_yan", "npc_closed_bai"]) {
+      const changed = closedStacksKnowledge(fresh, id)!;
+      expect(changed.persona.length, id).toBeGreaterThan(0);
+      expect(changed.stance.map((l) => l.source), id).toEqual(["直问", "旁听"]);
     }
 
     // 生产提示：两段都在动态可信 system 里；t3 正式交付前不给证词。

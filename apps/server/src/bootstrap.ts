@@ -62,7 +62,7 @@ import { AuthService } from "./auth.ts";
 import { TurnLedger } from "./quota.ts";
 import { JobLedger } from "./job-ledger.ts";
 import { BackgroundCycle, type BackgroundTelemetry } from "./background-cycle.ts";
-import { AdminLog } from "./admin-log.ts";
+import { AdminLog } from "./admin/admin-log.ts";
 import { loadSceneDescs, offlineNarrative, resolveSceneDesc, sceneByName } from "./offline-narrator.ts";
 import { LlmSwitch } from "./llm-switch.ts";
 import { LlmSettings, loadPersistedLlmSettings } from "./settings.ts";
@@ -74,7 +74,7 @@ import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-g
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
 import { closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
-import { startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { isClosedStacksRoom, startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, type JevQuestions } from "./jev-client.ts";
 import { roomCapabilities } from "./room-capabilities.ts";
@@ -415,6 +415,9 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
   // 世界观钩子：v1 回合与 v2 NPC 共用同一份选择逻辑（匹配文本由调用方拼好）
   const worldInfoFor = lorebook
     ? (state: Readonly<WorldState>, _actorId: ActorId, input: string) => {
+        // 通用 lorebook 是沙盒内容（旧校园通用规则）；《闭架》有自己的剧本设定与人物知识，
+        // 混入会与剧本时间/地点冲突（如宿舍关门时间、图文信息中心旧称），因此显式不注入。
+        if (isClosedStacksRoom(state)) return { entries: [] };
         const loc = state.entities[state.room.scene.locId]?.name ?? "";
         const present = state.room.scene.presentIds
           .map((id) => state.entities[id]?.name)
