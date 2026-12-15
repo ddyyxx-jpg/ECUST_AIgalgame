@@ -288,7 +288,13 @@ it("G2 陈默样板：性格/关系/语气/压力与直问/旁听边界按已提
     for (const keyword of ["复本", "借了林晓的校园卡", "把借校园卡和复本的事说清楚"]) {
       expect(JSON.stringify([before.persona, before.stance, before.profile]), keyword).not.toContain(keyword);
     }
-    for (const id of [LIN, JIN, "npc_closed_bai", "npc_closed_yan", "npc_closed_zhou", "npc_closed_lu"]) {
+    // #177 第一/第二批：老赵、老孙、陆廷、顾青、老许已获得 persona；只把它们改为正向断言，林静仍未采样。
+    for (const id of [JIN, "npc_closed_lu", "npc_closed_zhou", "npc_closed_yan", "npc_closed_bai"]) {
+      const changed = closedStacksKnowledge(fresh, id)!;
+      expect(changed.persona.length, id).toBeGreaterThan(0);
+      expect(changed.stance.map((l) => l.source), id).toEqual(["直问", "旁听"]);
+    }
+    for (const id of [LIN]) {
       const other = closedStacksKnowledge(fresh, id)!;
       expect(other.persona, id).toEqual([]);
       expect(other.stance, id).toEqual([]);
