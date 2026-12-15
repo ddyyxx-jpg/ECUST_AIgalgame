@@ -95,11 +95,12 @@ const directOf = (v: ClosedStoryView) => v.stance.find((l) => l.audience === "di
 const bystanderOf = (v: ClosedStoryView) => v.stance.find((l) => l.audience === "bystander")?.text ?? "";
 /** 未交付视图里会被模型看到的内容（排除权威段与许可段，那两段本来就是“已获准说的”）。 */
 const preDeliveryText = (v: ClosedStoryView) => JSON.stringify([
-  v.profile, v.persona, v.stance, v.known, v.suspects, v.unknown, v.withheld, v.witnessed,
+  v.profile, v.persona, v.stance, v.scene, v.known, v.suspects, v.unknown, v.withheld, v.witnessed,
 ]);
 const T9_PRIVATE_FRAGMENTS = [
   "17:55", "18:15", "饭店", "服务员", "找周文英", "谈名册",
   "我只是去找她", "车才到后门", "1985 年捐赠名单是我经手的",
+  "约了人谈", "1985 年的名册",
 ];
 
 function permitFor(p: Person): FormalPermitPreview {
@@ -164,14 +165,14 @@ it("三人五态投影：普通/引导/部分/当轮正式/已交付追问，各
             expect(preDeliveryText(v), `${p.npcId} 未授权态泄露 ${fragment}`).not.toContain(fragment);
           }
         }
-        expect(JSON.stringify(guidance.known), p.npcId).toContain("保卫处记录显示：18:20 有人到过图书馆后门。");
+        expect(JSON.stringify(guidance.known), p.npcId).toContain("保卫处记录显示，馆长 18:20 到过图书馆后门。");
         expect(JSON.stringify(guidance.known), p.npcId).toContain("1985 年古籍捐赠仪式由你经手。");
         const t9Partial = viewOf(base, p, (state) => {
           atTask(p)(state);
           npcOf(p)(state).attrs["story_known_evidence"] = p.evidenceId;
         });
         expect(labelOf(t9Partial), p.npcId).toContain("部分披露");
-        expect(JSON.stringify(t9Partial.known), p.npcId).toContain("保卫处记录显示：18:20 有人到过图书馆后门。");
+        expect(JSON.stringify(t9Partial.known), p.npcId).toContain("保卫处记录显示，馆长 18:20 到过图书馆后门。");
         for (const fragment of T9_PRIVATE_FRAGMENTS) {
           expect(preDeliveryText(t9Partial), `${p.npcId} 证据部分态泄露 ${fragment}`).not.toContain(fragment);
         }

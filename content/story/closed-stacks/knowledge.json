@@ -467,7 +467,7 @@
     "scenes": {
       "loc_teaching_1": {
         "label": "第一教学楼古籍部办公室外",
-        "text": "第一教学楼古籍部办公室外，日光灯管有一根在响；你约了人谈 1985 年的名册。"
+        "text": "第一教学楼古籍部办公室外，日光灯管有一根在响；走廊尽头偶尔有学生抱着书经过。"
       }
     },
     "facts": [
@@ -479,7 +479,7 @@
       },
       {
         "id": "zhou_public_backdoor_record",
-        "text": "保卫处记录显示：18:20 有人到过图书馆后门。",
+        "text": "保卫处记录显示，馆长 18:20 到过图书馆后门。",
         "source": "record",
         "stance": "shareable",
         "activeWhen": {

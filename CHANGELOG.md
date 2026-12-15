@@ -1,5 +1,11 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-3b R1 收尾（场景/公开记录/提示对齐）
+
+- 陆廷现场场景 `knowledge.json` 改为中性走廊描述（去掉“你约了人谈 1985 年的名册”），并检查同人 stress/scenes/seed/旧事实不重述未公开目的；`zhou_public_backdoor_record` 改为与 t8 reveal 一致的“保卫处记录显示，馆长 18:20 到过图书馆后门。”，不提前认目的/证人；`tasks.json` t9 detail/reason/clue 同步主体，failHint 明确 A/B 两方面都需问清、可分轮完成（t7/t8 单方向不误改）。
+- 测试：`closed-stacks-g5a3b-r1.test.ts` 增补真实 HTTP 系统块的新场景公共文本、旧场景目的片段与公共记录主体断言，并断言 t9 的 `/story` 可见 detail/clue/failHint 与数据一致；`177-personas.test.ts` 将 scene 纳入未授权投影检查并增补新私有片段。未改真相、证词/题面、阈值、引擎、回执、契约或开关。
+- 验证：定向 17 测试、全量双 worker 237 文件 1908 测试、`typecheck`、`check:contract` 10 项、`build:web`、`g0-audit-probe --strict` findings=0 notes=5、`git diff --check` 全部通过。
+
 ## 未发布 — 闭架 G5a-3b R1（未授权系统投影收口）
 
 - 修复陆廷 t9 未公开事实无条件进入系统投影：`zhou_share_backdoor`（后门找周文英谈名册）与 `zhou_witness_alibi`（17:55 签字/18:15 饭店/服务员）保留原文、来源与 stance，增加 `activeWhen: { testimonyDelivered: "ts_zhou_timeline" }`；证词正式交付前不进入 `known`/`witnessed`/`permit.allowed` 与模型系统块，交付后按已交付历史进入追问。新增公开记录 `zhou_public_backdoor_record`（只含“18:20 有人到过图书馆后门”，`stepAtLeast:"t9"`），不绑定目的/找人/谈事；捐赠仪式公开事实仍不等于承认名单。未改真相、证词/题面、t3、回执、契约或开关。

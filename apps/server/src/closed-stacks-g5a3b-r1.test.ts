@@ -7,13 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  boot, closeAndRemove, move, snapshot, verify, type Fx,
+  boot, closeAndRemove, get, move, snapshot, verify, type Fx,
 } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import {
   T12_ACCEPT, T3_COMPLETE, YAN, expectOk, installJudge, installModel,
 } from "./closed-stacks-g5a2.fixture.ts";
 import { reachT8Explicit } from "./closed-stacks-g5a3a.fixture.ts";
 import { legacyClosedSeedContent } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
+import { closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import {
   MA, T9_COMPLETE, T9_PARTIAL_A, T9_PARTIAL_B, T9_POINTS_ATTR, T9_TESTIMONY,
   T9_TEXT_A, T9_TEXT_B, T9_UNCHANGED, ZHOU, chat9, reachT9,
@@ -44,7 +45,9 @@ const USER = (entry: { messages: Array<{ role: string; content: string }> }) =>
 const PRIVATE_FRAGMENTS = [
   "17:55", "18:15", "饭店", "服务员", "找周文英", "谈名册",
   "车才到后门", "我只是去找她", "1985 年捐赠名单是我经手的", "登记簿上签了字",
+  "约了人谈", "1985 年的名册",
 ];
+const PUBLIC_RECORD = "保卫处记录显示，馆长 18:20 到过图书馆后门。";
 const STRICT_PERMIT = "【剧情·本轮许可（脚本真源）】";
 
 function expectNoPrivateFragments(text: string, label: string) {
@@ -53,6 +56,18 @@ function expectNoPrivateFragments(text: string, label: string) {
 }
 
 describe("G5a-3b R1 未授权系统投影", () => {
+  it("t9 玩家可见提示与真相/待问方向一致", () => {
+    const t9 = closedTasks.find((task) => task.id === "t9")!;
+    expect(t9.detail).toContain("馆长 18:20 到过图书馆后门");
+    expect(t9.detail).toContain("两方面都要问清，可分轮完成");
+    expect(t9.detail).not.toContain("有人到过");
+    expect(t9.reason).toContain("馆长 18:20 到过图书馆后门");
+    expect(t9.clue).toContain("馆长 18:20 到过后门");
+    expect(t9.failHint).toContain("两方面都需问清");
+    expect(t9.failHint).toContain("可分轮");
+    expect(t9.failHint).not.toContain("任一方向即可");
+  });
+
   it("普通 t8、引导 t9、点 partial 与旁听/换目标的系统块不泄未授权片段，玩家原话保留", async () => {
     const seed = legacyClosedSeedContent(ZHOU) ?? "";
     for (const fragment of PRIVATE_FRAGMENTS) expect(seed, `旧 seed 泄露 ${fragment}`).not.toContain(fragment);
@@ -67,7 +82,7 @@ describe("G5a-3b R1 未授权系统投影", () => {
     expect(normal.statusCode, normal.body).toBe(200);
     const normalEntry = normalModel.prompts.filter((entry) => entry.actor === ZHOU).at(-1)!;
     expectNoPrivateFragments(SYSTEM(normalEntry), "普通态陆廷系统块");
-    expect(SYSTEM(normalEntry)).not.toContain("保卫处记录显示：18:20");
+    expect(SYSTEM(normalEntry)).not.toContain("保卫处记录显示");
 
     // 引导态与点 partial：t9 未许可状态；玩家原话中的时间/饭店不删，但系统块不得给事实。
     await closeAndRemove(f, dataDir);
@@ -77,6 +92,12 @@ describe("G5a-3b R1 未授权系统投影", () => {
     let answer: unknown = T9_UNCHANGED;
     const judge = installJudge(f, judgeSwitch(() => answer));
     await reachT9(f);
+    const storyView = (await get(f, `${f.path}/story`)).json() as {
+      investigation: { current: { detail: string; clue: string } };
+    };
+    expect(storyView.investigation.current.detail).toContain("馆长 18:20 到过图书馆后门");
+    expect(storyView.investigation.current.detail).toContain("两方面都要问清");
+    expect(storyView.investigation.current.clue).toContain("馆长 18:20 到过后门");
     const model = installModel(f, {
       [ZHOU]: { kind: "speak", content: "你想问哪一件？", target: "林晓" },
       [YAN]: { kind: "speak", content: "我只听到一些传闻。", target: "林晓" },
@@ -95,7 +116,9 @@ describe("G5a-3b R1 未授权系统投影", () => {
     expect(guidance.statusCode, guidance.body).toBe(200);
     const guidanceEntry = model.prompts.filter((entry) => entry.actor === ZHOU).at(-1)!;
     expectNoPrivateFragments(SYSTEM(guidanceEntry), "引导态陆廷系统块");
-    expect(SYSTEM(guidanceEntry)).toContain("保卫处记录显示：18:20 有人到过图书馆后门。");
+    expect(SYSTEM(guidanceEntry)).toContain(PUBLIC_RECORD);
+    expect(SYSTEM(guidanceEntry)).toContain("走廊尽头偶尔有学生抱着书经过。");
+    expect(SYSTEM(guidanceEntry)).not.toContain("你约了人谈");
     expect(SYSTEM(guidanceEntry)).toContain("1985 年古籍捐赠仪式由你经手。");
     expect(SYSTEM(guidanceEntry)).not.toContain("1985 年捐赠名单是我经手的");
     expect(USER(guidanceEntry)).toContain(playerLine);
@@ -114,7 +137,7 @@ describe("G5a-3b R1 未授权系统投影", () => {
     expect(partialChat.body).not.toContain(T9_TESTIMONY);
     const partialEntry = model.prompts.filter((entry) => entry.actor === ZHOU).at(-1)!;
     expectNoPrivateFragments(SYSTEM(partialEntry), "点 partial 陆廷系统块");
-    expect(SYSTEM(partialEntry)).toContain("保卫处记录显示：18:20 有人到过图书馆后门。");
+    expect(SYSTEM(partialEntry)).toContain(PUBLIC_RECORD);
     expect((await snapshot(f)).entities[f.actorId]!.attrs[T9_POINTS_ATTR]).toBe("A");
 
     // 换目标：离开陆廷所在场景去问陈默，陈默系统块不带陆廷私有事实与证词。
