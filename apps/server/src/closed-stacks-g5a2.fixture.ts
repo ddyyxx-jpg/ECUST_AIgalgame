@@ -6,6 +6,7 @@
 import { expect } from "vitest";
 import { answers, hit, inspect, move, none, post, supportHit, verify, type Fx } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import { AUTO_ATTEMPT_ATTR, decodeAutoAttemptRecord } from "./story-t3-auto-attempt.ts";
+import { decodeAutoProgressRecord } from "./story-t3-auto-progress.ts";
 import type { Envelope } from "../../../packages/shared/src/contract/types.ts";
 
 export const LIN = "npc_closed_lin";
@@ -34,7 +35,7 @@ export const BAD_T12_PACKS: Array<[string, unknown]> = [
   ["裸字符串/裸数字", { verdict: "accept", complete: 1 }],
 ];
 
-export type Reply = { kind: "speak"; content: string } | { kind: "silent" };
+export type Reply = { kind: "speak"; content: string; target?: string } | { kind: "silent" };
 
 export function installModel(f: Fx, rules: Record<string, Reply>): {
   prompts: Array<{ actor: string; text: string }>;
@@ -50,7 +51,9 @@ export function installModel(f: Fx, rules: Record<string, Reply>): {
     const reply = rules[actor] ?? { kind: "silent" as const };
     const speak = reply.kind === "speak" && actor.startsWith("npc_");
     const utterance = speak ? {
-      mode: "addressed", speaker: actor, target: "林晓", content: reply.kind === "speak" ? reply.content : "",
+      mode: "addressed", speaker: actor,
+      target: reply.kind === "speak" && reply.target ? reply.target : "林晓",
+      content: reply.kind === "speak" ? reply.content : "",
     } : undefined;
     const raw = JSON.stringify({ kind: speak ? "speak" : "silent", ...(utterance ? { utterance } : {}) });
     return {
@@ -118,6 +121,11 @@ export function autoEventsOf(list: readonly Envelope[]) {
 export function lastAutoRecord(list: readonly Envelope[]) {
   const event = autoEventsOf(list).at(-1)!;
   return decodeAutoAttemptRecord((event.payload as { to: unknown }).to);
+}
+
+export function lastAutoProgressRecord(list: readonly Envelope[]) {
+  const event = autoEventsOf(list).at(-1)!;
+  return decodeAutoProgressRecord((event.payload as { to: unknown }).to);
 }
 
 export function expectOk(res: { statusCode: number; body: string; json: () => Record<string, unknown> }): void {

@@ -76,13 +76,15 @@ function judgeReturning(value: unknown, calls: { count: number } = { count: 0 })
 }
 
 describe("G5a 步骤判定 profile", () => {
-  it("只启用 t1–t5；t1/t2/t4/t5 为单点 verdict/complete，t3 保持冻结 candidate，t6 不走 profile", () => {
-    expect(allStepJudgeProfiles().map((profile) => profile.stepId)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+  it("启用 t1–t5/t7/t8；除 t3 外为单点 verdict/complete，t3 保持冻结 candidate，t6/t9 不走 profile", () => {
+    expect(allStepJudgeProfiles().map((profile) => profile.stepId)).toEqual(["t1", "t2", "t3", "t4", "t5", "t7", "t8"]);
     const t1 = stepJudgeProfile("t1")!;
     const t2 = stepJudgeProfile("t2")!;
     const t3 = stepJudgeProfile("t3")!;
     const t4 = stepJudgeProfile("t4")!;
     const t5 = stepJudgeProfile("t5")!;
+    const t7 = stepJudgeProfile("t7")!;
+    const t8 = stepJudgeProfile("t8")!;
     for (const profile of [t1, t2]) {
       expect(Object.keys(profile.questions).sort()).toEqual(["complete", "verdict"]);
       expect(profile.requiredPoints).toEqual(["A"]);
@@ -96,7 +98,7 @@ describe("G5a 步骤判定 profile", () => {
     expect(t3.requiredPoints).toEqual(["A", "B"]);
     expect(t3.supportsPartial).toBe(true);
     expect(t3.targetId).toBe("npc_closed_ma");
-    for (const profile of [t4, t5]) {
+    for (const profile of [t4, t5, t7, t8]) {
       expect(Object.keys(profile.questions).sort()).toEqual(["complete", "verdict"]);
       expect(profile.requiredPoints).toEqual(["A"]);
       expect(profile.supportsPartial).toBe(false);
@@ -109,6 +111,13 @@ describe("G5a 步骤判定 profile", () => {
     expect(t5.targetLabel).toBe("顾青");
     expect(t5.locationId).toBe("loc_teaching_1");
     expect(stepJudgeProfile("t6")).toBeUndefined();
+    expect(t7.targetId).toBe("npc_closed_jin");
+    expect(t7.targetLabel).toBe("老赵");
+    expect(t7.locationId).toBe("loc_canteen");
+    expect(t8.targetId).toBe("npc_closed_lu");
+    expect(t8.targetLabel).toBe("老孙");
+    expect(t8.locationId).toBe("loc_playground");
+    expect(stepJudgeProfile("t9")).toBeUndefined();
     const t1q = JSON.stringify(t1.questions);
     expect(t1q).toContain("不要求玩家预知死者姓名");
     expect(t1q).toContain("你值班吗");
@@ -132,6 +141,23 @@ describe("G5a 步骤判定 profile", () => {
     expect(t5q).toContain("部门钥匙");
     expect(t5q).not.toContain("我确实配过");
     expect(t5q).not.toContain("不想留下记录");
+    const t7q = JSON.stringify(t7.questions);
+    expect(t7q).toContain("三者问清任一即可");
+    expect(t7q).toContain("卖书人特征");
+    expect(t7q).toContain("旧书账本");
+    expect(t7q).toContain("不要求玩家先说出尚未披露的答案");
+    expect(t7q).toContain("你没收到馆里的书吗");
+    expect(t7q).not.toContain("旧西装");
+    expect(t7q).not.toContain("10 月 20 日");
+    const t8q = JSON.stringify(t8.questions);
+    expect(t8q).toContain("二者问清任一即可");
+    expect(t8q).toContain("监控缺口");
+    expect(t8q).toContain("看见谁或什么");
+    expect(t8q).toContain("不要求玩家预知服装、推车方向、离岗");
+    expect(t8q).toContain("监控不是缺了十分钟吗");
+    expect(t8q).not.toContain("穿旧西装");
+    expect(t8q).not.toContain("从闭架库方向");
+    expect(t8q).not.toContain("离岗抽烟");
   });
 
   it("t1/t2 解码：accept+complete 才 complete；reject 保持原位；incomplete 只澄清；平局与低概率不推进", async () => {
@@ -213,8 +239,8 @@ describe("G5a 步骤判定 profile", () => {
     expect(decided).toMatchObject({ ok: true, transition: { result: "complete", added: ["A", "B"] } });
   });
 
-  it("t4/t5 复用同一严格解码、阈值与转移；坏包不推进", async () => {
-    for (const stepId of ["t4", "t5"]) {
+  it("t4/t5/t7/t8 复用同一严格解码、阈值与转移；坏包不推进", async () => {
+    for (const stepId of ["t4", "t5", "t7", "t8"]) {
       const profile = stepJudgeProfile(stepId)!;
       for (const [label, value] of BAD_T12_PACKS) {
         const calls = { count: 0 };
