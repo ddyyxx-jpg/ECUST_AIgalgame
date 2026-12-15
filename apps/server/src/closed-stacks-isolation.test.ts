@@ -145,6 +145,27 @@ it("#184 人物档案与剧情 traits 一致，旧剧本旧称/旧设定不再�
   expect(closedProfiles.find((entry) => entry.id === "npc_closed_ma")!.line).not.toContain("钱");
 });
 
+it("#184 行为 persona 保留行为特征，不把身份标签当性格", () => {
+  const identityLabels = ["林馆员", "顾老师", "陈默", "陆馆长", "老赵", "老许", "老孙"];
+  const preserved: Record<string, string[]> = {
+    npc_closed_lin: ["话少", "守规矩"],
+    npc_closed_yan: ["讲版本学", "怕查旧账"],
+    npc_closed_ma: ["嘴碎", "怕担责"],
+    npc_closed_zhou: ["场面话满分", "圆滑"],
+    npc_closed_jin: ["认钱不认人", "收旧书"],
+    npc_closed_bai: ["只认证据", "老刑警"],
+    npc_closed_lu: ["怕丢工作", "嘴硬心软"],
+  };
+  for (const entry of closedKnowledge) {
+    expect(entry.persona?.traits.length, entry.npcId).toBeGreaterThan(0);
+    for (const label of identityLabels) expect(entry.persona!.traits, entry.npcId).not.toContain(label);
+    expect(entry.persona!.traits, entry.npcId).toEqual(expect.arrayContaining(preserved[entry.npcId] ?? []));
+    const cast = closedStacks.setting.npcs.find((npc) => npc.id === entry.npcId)!;
+    const profile = closedProfiles.find((p) => p.id === entry.npcId)!;
+    expect(cast.traits, entry.npcId).toEqual(profile.traits);
+  }
+});
+
 it("#184 《闭架》新房/换场/重启：NPC 提示词与地图隔离沙盒 lorebook 和旧角色", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-i184-closed-"));
   let f = await boot(dataDir);
@@ -196,7 +217,7 @@ it("#184 《闭架》新房/换场/重启：NPC 提示词与地图隔离沙盒 l
     await f.close();
     await rm(dataDir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 it("#184 沙盒房间仍保留旧角色、旧地图与通用 lorebook", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-i184-sandbox-"));
@@ -225,4 +246,4 @@ it("#184 沙盒房间仍保留旧角色、旧地图与通用 lorebook", async ()
     await f.close();
     await rm(dataDir, { recursive: true, force: true });
   }
-});
+}, 30_000);

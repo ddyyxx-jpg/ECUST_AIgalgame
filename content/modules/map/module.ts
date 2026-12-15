@@ -17,7 +17,7 @@ import { LEASE, PHASES, clockIndex, parseLease, type Lease } from "./lease.ts";
 import { playerIdOf } from "../../lib/players.ts";
 import schedulesJson from "./data/npc-schedules.json" with { type: "json" };
 import { bfs, buildAdjacency, liveLocIds, resolveTarget } from "./path.ts";
-import { isClosedStacksRoom } from "../../story/closed-stacks/closed-stacks.ts";
+import { isClosedStacksLoc, isClosedStacksRoom } from "../../story/closed-stacks/closed-stacks.ts";
 import { closedStacks } from "../../story/closed-stacks/closed-stacks-data.ts";
 
 interface SceneLinkSeed {
@@ -116,20 +116,38 @@ function npcsAt(ctx: ModuleContext, locId: string): string[] {
     .map((e) => e.id);
 }
 
+/** 闭架房只在剧本地点子图内寻路：遗留的沙盒地点既不能到达，也不能作为中转。 */
+function travelAdjacency(ctx: ModuleContext): Map<string, string[]> {
+  const adj = buildAdjacency(ctx);
+  if (!isClosedStacksRoom(ctx.state)) return adj;
+  const out = new Map<string, string[]>();
+  for (const [id, next] of adj) {
+    if (!isClosedStacksLoc(id)) continue;
+    out.set(id, next.filter((to) => isClosedStacksLoc(to)));
+  }
+  return out;
+}
+
 function travelOutcome(ctx: ModuleContext, input: string, forcedLocId?: string): ModuleOutcome {
   const target = forcedLocId === undefined ? resolveTarget(ctx, input) : liveLoc(ctx, forcedLocId);
   if (!target) {
     const missing = forcedLocId ?? input.trim();
     return { ok: false, proposals: [], error: { code: "E_REF_NOT_FOUND", message: `地图上没有可去的地点 ${missing}` } };
   }
+  const closed = isClosedStacksRoom(ctx.state);
+  if (closed && !isClosedStacksLoc(target.id)) {
+    // 与"不存在"同一拒绝口径；不回显沙盒地点名称或 id。
+    return { ok: false, proposals: [], error: { code: "E_REF_NOT_FOUND", message: "地图上没有可去的地点" } };
+  }
   const here = ctx.state.room.scene.locId;
   if (here === target.id) {
     return { ok: true, proposals: [], facts: [`你已经在${target.name}了。`] };
   }
-  const path = bfs(buildAdjacency(ctx), here, target.id);
+  const path = bfs(travelAdjacency(ctx), here, target.id);
   if (!path || path.length < 2) {
     // 不可达：认领这次移动（避免别的模块乱猜），但不产任何非法 op
-    return { ok: true, proposals: [], facts: [`从${nameOf(ctx, here)}到${target.name}没有可走的路。`] };
+    const hereName = closed && !isClosedStacksLoc(here) ? "这里" : nameOf(ctx, here);
+    return { ok: true, proposals: [], facts: [`从${hereName}到${target.name}没有可走的路。`] };
   }
 
   const proposals: Proposal[] = path.slice(1).map((hop) => ({
@@ -162,8 +180,9 @@ function lookOutcome(ctx: ModuleContext): ModuleOutcome {
   const present = ctx.query.present().map((id) => nameOf(ctx, id));
   const links = closed ? [] : seed?.links ?? [];
   const desc = closed ? closedStacks.setting.sceneNotes[here] ?? "" : seed?.desc ?? "";
+  const placeName = closed ? storyLoc?.name ?? "这里" : nameOf(ctx, here);
   const facts = [
-    `【${storyLoc?.name ?? nameOf(ctx, here)}】(${coord.x},${coord.y})${desc ? ` ${desc}` : ""}`,
+    `【${placeName}】(${coord.x},${coord.y})${desc ? ` ${desc}` : ""}`,
     present.length > 0 ? `在这里：${present.join("、")}` : "这里没有别人。",
     links.length > 0 ? `可做：${links.map((l) => `${l.label ?? l.id}(${l.kind})`).join("、")}` : "可做：暂时没有。",
   ];
@@ -182,7 +201,7 @@ function mapView(ctx: ModuleContext): ViewPatch {
   const scenes: { id: string; name: string; coord: { x: number; y: number } }[] = [
     ...seedScenes,
     ...liveLocIds(ctx)
-      .filter((id) => !seeded.has(id))
+      .filter((id) => !seeded.has(id) && (!closed || storyNames.has(id)))
       .map((id) => ({ id, name: nameOf(ctx, id), coord: coordOf(ctx, id) })),
   ];
   const npcItems = liveNpcs(ctx).map((e) => ({
