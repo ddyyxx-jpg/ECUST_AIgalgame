@@ -7,6 +7,7 @@
  * - 草案：委托 DraftEngine（状态机 + AI 生成 + published.json 落盘）。
  */
 import { hasClosedStacks, isClosedStacksRoom, isRetiredStoryRoom } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { DEFAULT_LIMITS } from "../../../packages/engine/src/index.ts";
 import { bfs, buildAdjacencyOf } from "../../../content/modules/map/path.ts";
 import { LEASE as SIM_LEASE, PHASES, clockIndex, parseLease } from "../../../content/modules/map/lease.ts";
@@ -44,6 +45,15 @@ import type { DraftListResult, DraftResult, PublishResult } from "./map.drafts.t
 import { displayNameOf, knowsNameOf, maskNamesDeep, maskTurnEvents, unknownPlaceholders } from "./view-names.ts";
 import { projectEventsForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
 import type { SimPolicy } from "./sim.policy.ts";
+
+/**
+ * 《闭架》地图隔离：地图只展示剧本自己的地点，名称/场景文案取 story.json；
+ * 沙盒 world_map 的旧人物链接、旧剧情与场景描述不进入剧情房。
+ */
+const STORY_LOCS = new Map(closedStacks.setting.locs.map((loc) => [loc.id, {
+  name: loc.name,
+  desc: closedStacks.setting.sceneNotes[loc.id] ?? "",
+}]));
 
 // ---------------------------------------------------------------- 对外视图（docs/06 §4）
 export interface MapViewLink {
@@ -717,7 +727,12 @@ export class MapService {
     const { world, published, refs } = await this.content.sceneRefs();
     const npcLoc = npcLocations(state);
     const placeholders = unknownPlaceholders(state, this.deps.appearance);
-    const scenes = [...refs.values()].map((ref) => this.buildScene(ref, state, refs, npcLoc));
+    // 《闭架》只展示剧本自己的地点与场景文案；沙盒地图的场景/旧人物/旧剧情不进入本房地图。
+    const closed = isClosedStacksRoom(state);
+    const sceneRefs = closed
+      ? [...refs.values()].filter((ref) => STORY_LOCS.has(ref.scene.id))
+      : [...refs.values()];
+    const scenes = sceneRefs.map((ref) => this.buildScene(ref, state, refs, npcLoc));
     const npcItems = Object.values(state.entities)
       .filter((e) => e.kind === "npc" && e.status !== "tombstoned")
       .map((e) => {
@@ -760,7 +775,8 @@ export class MapService {
       player: { actorId, locId: state.room.scene.locId },
       scenes,
       npcs,
-      published: published.map((s) => s.id),
+      // 沙盒用户场景不属于《闭架》，不在地图响应里出现（避免悬空入口）。
+      published: closed ? [] : published.map((s) => s.id),
     };
   }
 
@@ -774,21 +790,16 @@ export class MapService {
     const coords = this.coordsOf(state.entities[template.id], template);
     const presentNpcIds = [...npcLoc.entries()].filter(([, loc]) => loc === template.id).map(([id]) => id);
     const closed = isClosedStacksRoom(state);
-    const visibleLinks = template.links.filter((link) => {
-      if (!closed) return true;
-      if (link.kind === "npc") return isLive(state, link.id);
-      if (link.kind === "dialogue") {
-        return template.dialogues.some((dialogue) => dialogue.id === link.id && isLive(state, dialogue.npcId));
-      }
-      return true;
-    });
+    const story = closed ? STORY_LOCS.get(template.id) : undefined;
+    // 剧本地点沿用沙盒地图的坐标，但名称/描述/链接只取《闭架》自己的数据，不继承旧校园场景。
+    const visibleLinks = closed ? [] : template.links;
     const residentNpcIds = visibleLinks.filter((link) => link.kind === "npc").map((link) => link.id);
     const links = visibleLinks.map((link) => this.buildLink(link, template, refs, state));
     return {
       id: template.id,
-      name: template.name,
-      desc: template.desc,
-      tags: template.tags,
+      name: story?.name ?? template.name,
+      desc: story?.desc ?? (closed ? "" : template.desc),
+      tags: story ? [] : template.tags,
       x: coords.x,
       y: coords.y,
       status: template.status,
@@ -807,11 +818,11 @@ export class MapService {
     refs: Map<string, SceneRef>,
     npcLoc: Map<string, string>,
   ): MapSceneDetail {
-    const dialogues = isClosedStacksRoom(state)
-      ? ref.scene.dialogues.filter((dialogue) => isLive(state, dialogue.npcId))
-      : ref.scene.dialogues;
+    const closed = isClosedStacksRoom(state);
+    // 沙盒场景对话含旧角色台词，不注入带剧情视图的房间。
+    const dialogues = closed ? [] : ref.scene.dialogues;
     const detail: MapSceneDetail = { ...this.buildScene(ref, state, refs, npcLoc), dialogues };
-    if (ref.anchorLocId !== undefined) detail.anchorLocId = ref.anchorLocId;
+    if (!closed && ref.anchorLocId !== undefined) detail.anchorLocId = ref.anchorLocId;
     return detail;
   }
 

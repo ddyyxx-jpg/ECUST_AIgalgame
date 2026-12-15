@@ -132,3 +132,9 @@
 - 严格模式替换与本轮唯一逐字交付冲突的通用创作/输出指令：给出由可信证词 `JSON.stringify` 得到的完整唯一 speak JSON 示例，只含 `kind`、`utterance.content`；要求无前后话、表情动作、引号、解释，省略 `action/target/mode/mental` 等字段，沿用程序默认 addressed 回给玩家；玩家原话仍只在最后一条 user，历史只作数据，许可不可被复用到旁听/非许可模式/旧轮。
 - 内部 `NpcStoryView.permit.exact` 由闭架内容投影 `permit.testimony.text` 写入；引擎不认剧本键或人名，派生失败或候选不满足唯一原文时 fail closed 回自然许可规则（仍需通过原有逐字交付检查）。
 - `CONVERSATION_PROMPT_VERSION` `2026-12-13.13` → `2026-12-14.1`；公开接口、op、事件、错误码、Jev/审核/SSE/预算不变。
+
+## 2026-12-15.1（#184：闭架隔离共享 lorebook）
+
+- `apps/server/src/bootstrap.ts` 的 `worldInfoFor` 对 `isClosedStacksRoom` 返回空对象：通用 `content/lorebook.json` 的作者注/世界设定不再注入《闭架》的 v1 `/turns` 与 v2 `/conversation` 提示词；《闭架》角色知识继续走独立 `story` 视图。沙盒房间的 lorebook 注入不变。
+- 同一《闭架》存档/同一轮的 NPC 与 v1 提示词不再带旧校园 World Info（如“图文信息中心 22:00 闭馆”“宿舍 23:30 关门”）；静态模板文本未改，公开契约（13 op/事件/错误码）不变。
+- 按规则：`CONVERSATION_PROMPT_VERSION` `2026-12-14.1` → `2026-12-15.1`；`PROMPT_VERSION` `2026-11-22.1` → `2026-12-15.1`。

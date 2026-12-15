@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 — #184 旧剧本残留清理与共享资源隔离
+
+- 人物数据以 `profiles.json` / `knowledge.json` / `tasks.json` 一致内容为准，直接修正错位旧称与旧性格：`story.json` 中陈默（原“马大嘴”）、陆廷（原“周主席/记仇”）、老赵（原“金算盘”）、老许（原“白打听/没有她不知道的事/嘴快”）、老孙（原“铁头/先动手再想/讲义气”）的 traits；`knowledge.json` 陈默 persona 移除“马大嘴”；`profiles.json` 陈默 line 去掉知识/证词均无依据的“借过很多人的钱”旧债设定。未改案情、证据、证词、步骤与结局。
+- 《闭架》与沙盒共享资源显式隔离：`bootstrap.ts` 的 `worldInfoFor` 对 `isClosedStacksRoom` 返回空，通用 `content/lorebook.json` 不再进入《闭架》v1 `/turns` 与 v2 `/conversation` 提示词；`map.ts` 的 `/map` 与移动返回的场景详情对《闭架》只取 `story.json` 的 8 个地点、地点名与 `sceneNotes`，不返回沙盒旧人物链接、场景对话、用户发布场景或旧地图描述；`content/modules/map` 的 `look`/`view` 同口径。沙盒（canon/world + world_map + scenarios/npcs）能力保持不变；未删除通用地图/推理/注册表能力，未复活旧开局/旧档。
+- 提示词版本：`CONVERSATION_PROMPT_VERSION` `2026-12-14.1` → `2026-12-15.1`，`PROMPT_VERSION` `2026-11-22.1` → `2026-12-15.1`；同步 docs/02 §6.6、docs/06 §4.1、docs/12、docs/prompts/CHANGELOG 与 v2 前端版本说明。静态模板文本、公开契约（13 op/事件/错误码）、`CONTRACT_VERSION 4.0.0` 不变。
+- 新增 `apps/server/src/closed-stacks-isolation.test.ts`：真实 `createApp` + 本地临时档 + 模型替身，覆盖新房换场、重启后再换场、NPC 组装提示词、`/map`、v1 look、`/state`、`/gallery` 不含沙盒 lorebook/旧角色/旧地图内容，以及沙盒房仍保留旧角色/旧地图/lorebook。
+- 验证：`typecheck` 通过；`check:contract` 10 项通过；定向 67 文件 469 测试中 467 通过（2 个 Windows 环境既有失败：`closed-stacks-g1b.persistence` 用 `/dev/null` 模拟写失败、`closed-stacks-g3.2a.fault` 用 chmod 0o555 模拟 append 失败，基线同样失败）；全量 222 文件 1814 测试中 1805 通过/4 跳过/5 失败，5 个失败均可在基线复现（`turn.action-points`×2、`check-playtest.guard`、`closed-stacks-g1b.persistence`、`closed-stacks-g3.2a.fault`）；`conversation-persistence` 在首次全量并行时偶发失败、单跑与末次全量通过。探针（本地临时档+模型替身）新房/换场/重启/沙盒日志见仓库外 `F:/AIgame/issue184-evidence/`。未用真实数据/密钥/真实模型，未 push/PR/评论/合并；未触碰 #180/#181/#182/#185。
+
 ## 未发布 — 闭架 G5a-2（t4/t5 对话推进与 t6 无 NPC 显式推理）
 
 - 新增 t4（老许/校医院）与 t5（顾青/教学楼）步骤判定 profile，复用严格 `decodeT12Answers`、`verdict`/`complete` 题形与 0.60/0.50 阈值，自动与显式同一题面/上下文/转移；t4 认可询问门锁/钥匙不匹配或法医对伤情/能否自己锁门的判断，区分求证“她能自己锁门吗”与断言“她肯定能自己锁门”，只问死亡时间/泛问法医不算；t5 认可追问配钥匙/登记字迹或部门钥匙使用/登记规则，不要求先说动机，纯动机“你为什么要私配钥匙”不算；题面不泄正式证词原句。
