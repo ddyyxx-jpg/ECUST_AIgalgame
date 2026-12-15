@@ -234,19 +234,21 @@ it("两人五态：玩家持有 vs 本人已见、当轮许可 vs 历史已交�
       expect(deliveredPreview.permitCandidate, `${p.npcId} 已交付不再发许可`).toBeUndefined();
       expect(labelOf(deliveredPreview), p.npcId).toContain("已交付后追问");
 
-      // 7) 再次成为当前目标：先前证词已交付 → 追问优先，不回到引导；后续答案仍不出现。
+      // 7) 再次成为当前目标：保留旧证词，本轮按新主题引导；后续答案仍不出现。
       for (const later of p.later) {
         const retarget = viewOf(base, p, atStep(later.taskId));
-        expect(labelOf(retarget), `${p.npcId} ${later.taskId} 再次成为目标`).toContain("已交付后追问");
+        expect(labelOf(retarget), `${p.npcId} ${later.taskId} 再次成为目标`).toContain("引导");
         expect(JSON.stringify(retarget.authoritative), p.npcId).not.toContain(later.testimony);
         for (const fragment of pendingFragments(p, later)) {
           expect(preDeliveryText(retarget), `${p.npcId} ${later.taskId} 泄后续答案`).not.toContain(fragment);
         }
-        // 后续任务的当轮许可无法表达：预演绑定的是首个证词（schema 单值限制，见回报）。
-        expect(
-          viewOf(base, p, atStep(later.taskId), { formalPermit: { taskId: later.taskId, testimonyId: later.testimonyId, directTargetId: p.npcId } }).permitCandidate,
-          `${p.npcId} ${later.taskId} 的正式预演应无法绑定`,
-        ).toBeUndefined();
+        const candidate = viewOf(base, p, atStep(later.taskId), permitFor(p, {
+          taskId: later.taskId, testimonyId: later.testimonyId,
+        })).permitCandidate!;
+        expect(labelOf(candidate)).toContain("当轮正式");
+        expect(candidate.permit?.exact?.content).toBe(later.testimony);
+        expect(JSON.stringify(candidate.authoritative)).toContain(p.firstTestimony);
+        expect(viewOf(base, p, atStep(later.taskId), permitFor(p, { taskId: later.taskId })).permitCandidate).toBeUndefined();
       }
     }
   } finally {
@@ -330,7 +332,7 @@ it("组装消息与旁听：阶段行/边界行按受众裁剪，许可段只在
         const retargetState = structuredClone(base);
         atStep(later.taskId)(retargetState);
         const retarget = systemsOf(p, retargetState, closedStacksKnowledge(retargetState, p.npcId)!, [delivery(p)]);
-        expect(retarget, `${p.npcId} ${later.taskId}`).toContain("本轮阶段：已交付后追问");
+        expect(retarget, `${p.npcId} ${later.taskId}`).toContain("本轮阶段：引导");
         for (const fragment of pendingFragments(p, later)) expect(retarget, `${p.npcId} ${later.taskId} 消息泄后续答案`).not.toContain(fragment);
       }
     }
@@ -380,7 +382,7 @@ async function advanceTo(f: Fx, startIndex: number, targetIndex: number): Promis
   f.deps.storyJudge = {
     decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => {
       if (isT3CandidateQuestions(questions)) return { answers: t3CompleteAnswers() };
-      return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1 } };
+      return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } };
     },
   };
   for (let index = startIndex; index < targetIndex; index += 1) {
@@ -448,7 +450,7 @@ it("真实入口→模型端口替身：六次核对逐项验证交付前后与�
     // t11 再次成为目标（已交付 t4）：不预支账本结论、不要求重交旧证据。
     await advanceTo(f, 5, 10);
     const baiBefore11 = await sayTo("npc_closed_bai", "loc_health", "bai-before-t11");
-    expect(baiBefore11).toContain("本轮阶段：已交付后追问");
+    expect(baiBefore11).toContain("本轮阶段：引导");
     expect(baiBefore11).not.toContain("铁皮盒里的收据和现金对得上");
     expect(baiBefore11).not.toContain("账本最后一笔是 10 月 20 日");
     expect(baiBefore11).not.toContain("门锁划痕");
@@ -468,7 +470,7 @@ it("真实入口→模型端口替身：六次核对逐项验证交付前后与�
     // t13 再次成为目标（已交付 t5）：不预支“自卫”说法；旧账边界仍在。
     await advanceTo(f, 12, 12);
     const yanBefore13 = await sayTo("npc_closed_yan", "loc_teaching_1", "yan-before-t13");
-    expect(yanBefore13).toContain("本轮阶段：已交付后追问");
+    expect(yanBefore13).toContain("本轮阶段：引导");
     for (const fragment of ["自卫", "铜书压砸我", "我不承认杀人"]) expect(yanBefore13, `t13 前泄露 ${fragment}`).not.toContain(fragment);
     expect(yanBefore13).toContain("被问到时先绕开");
     expect(yanBefore13).not.toContain("旧钥匙机记录");

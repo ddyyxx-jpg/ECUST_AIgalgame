@@ -108,6 +108,8 @@ const Persona = z.object({
   stress: text,
   /** 正式披露/已交付追问时的压力表现：保留情绪，但不许答非所问。 */
   stressAssured: text.optional(),
+  /** 后续任务的安全提问方向，按该任务证词标识索引，不含结论。 */
+  nextTopics: z.record(text).optional(),
   /** 五种可验证的行为投影；求值顺序见 closed-stacks-knowledge.ts（已交付 > 当轮许可 > 部分 > 引导 > 普通）。 */
   modes: z.object({
     normal: PersonaMode, guidance: PersonaMode, partial: PersonaMode, formal: PersonaMode, followup: PersonaMode,
