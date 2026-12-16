@@ -1,0 +1,671 @@
+[
+  {
+    "id": "PH-00-001",
+    "phase": "PH-00",
+    "track": "T08",
+    "title": "核对 main SHA、开放 PR、Issue 与分支依赖",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 核对 main SHA、开放 PR、Issue 与分支依赖 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-00-002",
+    "phase": "PH-00",
+    "track": "T01",
+    "title": "映射旧 M1–M6/G4.5 与新阶段",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 映射旧 M1–M6/G4.5 与新阶段 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-00-003",
+    "phase": "PH-00",
+    "track": "T08",
+    "title": "确认模块负责人及 reviewer",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 确认模块负责人及 reviewer 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-00-004",
+    "phase": "PH-00",
+    "track": "T08",
+    "title": "建立 Projects 和 Milestones",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 建立 Projects 和 Milestones 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-00-005",
+    "phase": "PH-00",
+    "track": "T08",
+    "title": "建立验收证据机制",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 建立验收证据机制 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-00-006",
+    "phase": "PH-00",
+    "track": "T08",
+    "title": "配置监测与提醒",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 配置监测与提醒 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-01-001",
+    "phase": "PH-01",
+    "track": "T01",
+    "title": "状态写入及接口契约",
+    "candidate_refs": [
+      80
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 状态写入及接口契约 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-01-002",
+    "phase": "PH-01",
+    "track": "T01",
+    "title": "事实时序与因果",
+    "candidate_refs": [
+      169
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 事实时序与因果 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-01-003",
+    "phase": "PH-01",
+    "track": "T01",
+    "title": "行动点、租约、时钟",
+    "candidate_refs": [
+      153
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 行动点、租约、时钟 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-01-004",
+    "phase": "PH-01",
+    "track": "T01",
+    "title": "恢复、幂等、重试",
+    "candidate_refs": [
+      170
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 恢复、幂等、重试 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-01-005",
+    "phase": "PH-01",
+    "track": "T01",
+    "title": "地图空间移动约束",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 地图空间移动约束 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-01-006",
+    "phase": "PH-01",
+    "track": "T08",
+    "title": "状态审计与回归",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 状态审计与回归 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-02-001",
+    "phase": "PH-02",
+    "track": "T05",
+    "title": "自然语言行动识别与判定",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 自然语言行动识别与判定 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-02-002",
+    "phase": "PH-02",
+    "track": "T02",
+    "title": "人格及认知边界",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 人格及认知边界 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-02-003",
+    "phase": "PH-02",
+    "track": "T02",
+    "title": "独立记忆检索与持久化",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 独立记忆检索与持久化 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-02-004",
+    "phase": "PH-02",
+    "track": "T02",
+    "title": "多阶段证词及信息隔离",
+    "candidate_refs": [
+      176,
+      178,
+      179
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 多阶段证词及信息隔离 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-02-005",
+    "phase": "PH-02",
+    "track": "T05",
+    "title": "物品栏与 NPC 互动",
+    "candidate_refs": [
+      166
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 物品栏与 NPC 互动 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-02-006",
+    "phase": "PH-02",
+    "track": "T05",
+    "title": "道具检查与探索",
+    "candidate_refs": [
+      189
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 道具检查与探索 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-02-007",
+    "phase": "PH-02",
+    "track": "T08",
+    "title": "非预设行动与越权测试",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 非预设行动与越权测试 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-03-001",
+    "phase": "PH-03",
+    "track": "T02",
+    "title": "NPC 自主移动及日程",
+    "candidate_refs": [
+      154
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 NPC 自主移动及日程 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-03-002",
+    "phase": "PH-03",
+    "track": "T02",
+    "title": "环境闲聊与自主互动",
+    "candidate_refs": [
+      154
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 环境闲聊与自主互动 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-03-003",
+    "phase": "PH-03",
+    "track": "T01",
+    "title": "世界时钟及 tick",
+    "candidate_refs": [
+      153
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 世界时钟及 tick 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-03-004",
+    "phase": "PH-03",
+    "track": "T02",
+    "title": "离屏活动",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 离屏活动 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-03-005",
+    "phase": "PH-03",
+    "track": "T08",
+    "title": "计算预算与节流",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 计算预算与节流 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-03-006",
+    "phase": "PH-03",
+    "track": "T08",
+    "title": "无玩家行动的演化测试",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 无玩家行动的演化测试 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-04-001",
+    "phase": "PH-04",
+    "track": "T03",
+    "title": "社会关系图",
+    "candidate_refs": [
+      161
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 社会关系图 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-04-002",
+    "phase": "PH-04",
+    "track": "T03",
+    "title": "信息传播及来源",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 信息传播及来源 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-04-003",
+    "phase": "PH-04",
+    "track": "T02",
+    "title": "独立目标与利益冲突",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 独立目标与利益冲突 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-04-004",
+    "phase": "PH-04",
+    "track": "T03",
+    "title": "协作交易冲突",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 协作交易冲突 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-04-005",
+    "phase": "PH-04",
+    "track": "T03",
+    "title": "夜间密谋",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 夜间密谋 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-04-006",
+    "phase": "PH-04",
+    "track": "T02",
+    "title": "记忆压缩与 canonize",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 记忆压缩与 canonize 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-04-007",
+    "phase": "PH-04",
+    "track": "T08",
+    "title": "社会因果测试",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 社会因果测试 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-05-001",
+    "phase": "PH-05",
+    "track": "T04",
+    "title": "导演真实模型与权限",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 导演真实模型与权限 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-05-002",
+    "phase": "PH-05",
+    "track": "T04",
+    "title": "事件触发及因果链",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 事件触发及因果链 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-05-003",
+    "phase": "PH-05",
+    "track": "T03",
+    "title": "世界破坏度",
+    "candidate_refs": [
+      161
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 世界破坏度 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-05-004",
+    "phase": "PH-05",
+    "track": "T04",
+    "title": "后台补全与六道闸",
+    "candidate_refs": [
+      162
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 后台补全与六道闸 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-05-005",
+    "phase": "PH-05",
+    "track": "T04",
+    "title": "机会窗口及消失",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 机会窗口及消失 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-05-006",
+    "phase": "PH-05",
+    "track": "T02",
+    "title": "自主拒绝背叛合作",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 自主拒绝背叛合作 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-05-007",
+    "phase": "PH-05",
+    "track": "T04",
+    "title": "失败后的剧情延续",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 失败后的剧情延续 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-05-008",
+    "phase": "PH-05",
+    "track": "T08",
+    "title": "长期叙事节奏评估",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 长期叙事节奏评估 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-06-001",
+    "phase": "PH-06",
+    "track": "T01",
+    "title": "引擎与剧本去耦",
+    "candidate_refs": [
+      160
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 引擎与剧本去耦 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-06-002",
+    "phase": "PH-06",
+    "track": "T01",
+    "title": "资源扫描及目录",
+    "candidate_refs": [
+      183,
+      186
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 资源扫描及目录 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-06-003",
+    "phase": "PH-06",
+    "track": "T01",
+    "title": "规则属性配置外置",
+    "candidate_refs": [
+      159
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 规则属性配置外置 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-06-004",
+    "phase": "PH-06",
+    "track": "T08",
+    "title": "第二剧本独立 smoke",
+    "candidate_refs": [
+      163
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 第二剧本独立 smoke 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-06-005",
+    "phase": "PH-06",
+    "track": "T06",
+    "title": "Lab305 接入",
+    "candidate_refs": [
+      190
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 Lab305 接入 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-06-006",
+    "phase": "PH-06",
+    "track": "T08",
+    "title": "资源包接入成本",
+    "candidate_refs": [
+      182
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 资源包接入成本 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-06-007",
+    "phase": "PH-06",
+    "track": "T07",
+    "title": "世界模型与表现层隔离",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 世界模型与表现层隔离 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-001",
+    "phase": "PH-07",
+    "track": "T06",
+    "title": "闭架四结局",
+    "candidate_refs": [
+      169,
+      187
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 闭架四结局 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-002",
+    "phase": "PH-07",
+    "track": "T06",
+    "title": "手记证词线索",
+    "candidate_refs": [
+      174
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 手记证词线索 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-003",
+    "phase": "PH-07",
+    "track": "T08",
+    "title": "独立盲玩",
+    "candidate_refs": [
+      175
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 独立盲玩 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-004",
+    "phase": "PH-07",
+    "track": "T07",
+    "title": "移动端及 UI",
+    "candidate_refs": [
+      189,
+      192
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 移动端及 UI 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-005",
+    "phase": "PH-07",
+    "track": "T08",
+    "title": "模型稳定性及成本",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 模型稳定性及成本 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-006",
+    "phase": "PH-07",
+    "track": "T08",
+    "title": "长时游戏存档",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 长时游戏存档 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-007",
+    "phase": "PH-07",
+    "track": "T08",
+    "title": "真实服务器部署",
+    "candidate_refs": [
+      84
+    ],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 真实服务器部署 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-008",
+    "phase": "PH-07",
+    "track": "T08",
+    "title": "多日自由探索体验",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 多日自由探索体验 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  },
+  {
+    "id": "PH-07-009",
+    "phase": "PH-07",
+    "track": "T08",
+    "title": "单人版本发布",
+    "candidate_refs": [],
+    "owner": null,
+    "status": "unverified",
+    "dependencies": null,
+    "acceptance": "提供 单人版本发布 的实际代码或配置路径、可复现验证及独立验收证据；满足阶段相关条件。"
+  }
+]
